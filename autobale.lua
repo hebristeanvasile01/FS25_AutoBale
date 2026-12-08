@@ -12,7 +12,7 @@ AutoBale.modName = g_currentModName
 AutoBale.useRoundBales = false     -- console: autoBaleType square|round
 AutoBale.pricePerRow = 100         -- money per straw row (console: autoBalePrice)
 AutoBale.wrapGrass = true          -- console: autoBaleGrass silage|grass (grass windrows become wrapped silage bales or plain grass bales)
-AutoBale.stackSize = 4             -- console: autoBaleStack 0|4|6 (0 = single bales in a row, only square bales are stacked)
+AutoBale.stackSize = 6             -- console: autoBaleStack 0|4|6 (0 = single bales in a row, only square bales are stacked)
 
 AutoBale.TOP_SIZE = 32             -- first search blocks in metres, split in four until LEAF_SIZE
 AutoBale.LEAF_SIZE = 1
@@ -20,7 +20,8 @@ AutoBale.BBOX_MARGIN = 8           -- search a little outside the field outline
 AutoBale.MAX_QUERIES = 250000      -- safety limit for density map queries per scan
 AutoBale.CLEAN_PASSES = 4          -- how often the field is checked and cleaned again after the first removal
 AutoBale.MIN_PARTIAL = 0.05        -- a rest of at least 5% of a bale becomes one smaller bale
-AutoBale.MAX_BALES = 400
+AutoBale.MAX_BALES = 4000
+AutoBale.POINT_SCATTER_MAX = 200    -- when the whole group does not fit in one place, rows / blocks are searched alone up to this distance (metres)
 AutoBale.GAP = 0.25                -- space between two bales in metres
 AutoBale.EDGE_INSET = 1.5          -- distance between the bale and the field outline in metres
 AutoBale.CORNER_MARGIN = 3         -- keep the corners of the field free
@@ -35,9 +36,9 @@ AutoBale.GHOST_MARGIN = 1          -- cells (1 m) around the straw that are clea
 AutoBale.CLEAN_BLOCK = 4           -- block size in metres for the console command autoBaleClean
 
 AutoBale.deliveryFee = 200          -- money for the delivery to a point chosen on the map (console: autoBaleFee)
-AutoBale.askPoint = true            -- the button asks for the delivery point on the map (console: autoBalePick)
-AutoBale.POINT_ROW_LENGTH = 36      -- stacks at a chosen point: a row of blocks gets this long at most (metres)
-AutoBale.POINT_SEARCH_STEP = 6      -- the place is searched in rings around the point, ring after ring (metres)
+AutoBale.askPoint = false           -- old way: the button asks for the delivery point on the map (console: autoBalePick on)
+AutoBale.POINT_ROW_LENGTH = 45      -- stacks at a chosen point: a row of blocks gets this long at most (metres)
+AutoBale.POINT_SEARCH_STEP = 3      -- the place is searched in rings around the point, ring after ring (metres)
 AutoBale.POINT_SEARCH_MAX = 48      -- furthest distance from the chosen point (metres)
 AutoBale.POINT_MAX_SLOPE = 1.0      -- the ground under a row of blocks may differ this much in height (metres)
 
@@ -51,8 +52,40 @@ function AutoBale.getKindFillType(kind)
         return FillType.DRYGRASS_WINDROW
     elseif kind == "grass" then
         return FillType.GRASS_WINDROW
+    elseif string.sub(kind, 1, 3) == "ft:" and g_fillTypeManager ~= nil then
+        return g_fillTypeManager:getFillTypeIndexByName(string.sub(kind, 4))
     end
     return nil
+end
+
+-- alfalfa and clover (from maps / mods that add them): every fill type with such a name that can lie on the ground
+-- becomes one more kind of bale, as long as a bale type of the game takes it
+function AutoBale.addExtraKinds()
+    if AutoBale.extraKindsDone or g_fillTypeManager == nil or g_densityMapHeightManager == nil then
+        return
+    end
+    AutoBale.extraKindsDone = true
+    for _, fillType in ipairs(g_fillTypeManager:getFillTypes()) do
+        local name = string.upper(fillType.name or "")
+        if (string.find(name, "ALFALFA", 1, true) ~= nil or string.find(name, "CLOVER", 1, true) ~= nil)
+            and string.find(name, "SILAGE", 1, true) == nil and string.find(name, "HAYLAGE", 1, true) == nil
+            and g_densityMapHeightManager:getDensityMapHeightTypeByFillTypeIndex(fillType.index) ~= nil then
+            AutoBale.KINDS[#AutoBale.KINDS + 1] = "ft:" .. fillType.name
+            Logging.info("[AutoBale] extra bale kind: %s", fillType.name)
+        end
+    end
+end
+
+function AutoBale.baseKind(kind)
+    if string.sub(kind, 1, 3) == "ft:" then
+        return AutoBale.isDryKind(kind) and "hay" or "grass"
+    end
+    return kind
+end
+
+function AutoBale.isDryKind(kind)
+    local name = string.upper(kind)
+    return string.find(name, "DRY", 1, true) ~= nil or string.find(name, "HAY", 1, true) ~= nil
 end
 
 AutoBale.STATUS = {
@@ -72,12 +105,16 @@ local function getText(key)
 end
 
 local function logInfo(text)
-    print("[AutoBale] " .. text)
+    if Logging ~= nil and Logging.info ~= nil then
+        Logging.info("[AutoBale] %s", text)
+    else
+        print("[AutoBale] " .. text)
+    end
 end
 
 local function logWarning(text)
     if Logging ~= nil and Logging.warning ~= nil then
-        Logging.warning("[AutoBale] " .. text)
+        Logging.warning("[AutoBale] %s", text)
     else
         print("[AutoBale] " .. text)
     end
@@ -481,23 +518,94 @@ function AutoBale.normalizeStack(value)
     if value == 0 or value == 4 or value == 6 then
         return value
     end
-    return 4
+    return 6
 end
 
 -- The bales are put into blocks of size x size x size (a rest forms a smaller last block, filled
 -- layer by layer, so every bale lies on another bale or on the ground).
-function AutoBale.planBlocks(count, size)
+function AutoBale.planBlocks(count, size, bigCols, bigRows, round)
     local blocks = {}
-    local perBlock = size * size * size
+    local maxCols = bigCols or size
+    local maxRows = bigRows or size
+    local perBlock = maxCols * maxRows * size
     local left = count
     while left > 0 do
         local n = math.min(left, perBlock)
-        local cols = math.min(size, n)
-        local rows = math.min(size, math.ceil(n / cols))
+        local cols = math.min(maxCols, n)
+        local rows = math.min(maxRows, math.ceil(n / cols))
         blocks[#blocks + 1] = { count = n, cols = cols, rows = rows }
         left = left - n
     end
     return blocks
+end
+
+-- Round bales lie on their side and roll, so they are stacked as pyramids: the bottom row has `base` bales, the
+-- next row `base - 1` sitting in the gaps and so on. Three pyramids stand side by side (rows). The layers are
+-- filled one after the other, so every bale lies on others or on the ground.
+AutoBale.PYRAMID_ROWS = 3
+function AutoBale.planPyramids(count, base)
+    local blocks = {}
+    local perBlock = AutoBale.PYRAMID_ROWS * base * (base + 1) / 2
+    local left = count
+    while left > 0 do
+        local n = math.min(left, perBlock)
+        local cols = math.min(base, n)
+        local rows = math.min(AutoBale.PYRAMID_ROWS, math.ceil(n / base))
+        blocks[#blocks + 1] = { count = n, cols = cols, rows = rows, pyramid = true, base = base }
+        left = left - n
+    end
+    return blocks
+end
+
+-- position of the bale number j (0 based) of a pyramid block: column (can be x.5), row and layer
+function AutoBale.pyramidSlot(block, j)
+    local n = 0
+    local layer = 0
+    while true do
+        local inLayer = math.max(block.cols - layer, 1)
+        for row = 0, block.rows - 1 do
+            for i = 0, inLayer - 1 do
+                if n == j then
+                    return i + layer * 0.5, row, layer
+                end
+                n = n + 1
+            end
+        end
+        layer = layer + 1
+        if layer > block.base + 1 then
+            return 0, 0, 0
+        end
+    end
+end
+
+-- distance between two bales along the row (pl) and across it (pw). Standing round bales (stacks) are as wide as
+-- they are long: a circle of the diameter.
+function AutoBale.pitches(info, size, gap)
+    if info.round and size >= 2 then
+        return info.diameter + gap, info.diameter + gap
+    end
+    return (info.round and info.diameter or info.length) + gap, info.width + gap
+end
+
+-- height of a block (the stack) in metres, for the free-space check
+function AutoBale.blockHeight(info, s)
+    if info.round then
+        if s >= 2 then
+            -- standing round bales: every bale is as high as it is wide
+            return s * (info.width + AutoBale.LAYER_GAP) + 0.3
+        end
+        return info.diameter + 0.3
+    end
+    return s * info.height + 0.3
+end
+
+-- how many bales high / wide the stacks are wanted (round bales: standing on their flat side, 3 high, 0 = a single row lying down)
+function AutoBale.wantedFor(info, stack)
+    local value = AutoBale.normalizeStack(stack)
+    if info ~= nil and info.round then
+        return value == 0 and 1 or 3
+    end
+    return math.max(1, value)
 end
 
 local function rectsOverlap(a, b)
@@ -546,6 +654,34 @@ function AutoBale.getSlots(pts, farmlandId, blocks, pitchL, pitchW, gap)
         end
     end
     table.sort(edges, function(p, q) return p.len > q.len end)
+
+    -- the stacks belong at the end of the field (the headland, across the rows), not along its long side. The long side
+    -- gives the direction of the rows; the ends are the edges that cross it, the one nearest to the player first (the opposite end from where the stacks were put before).
+    if #edges > 1 then
+        local mainX, mainZ = edges[1].ux, edges[1].uz
+        local playerX, playerZ
+        pcall(function()
+            local node = g_localPlayer ~= nil and (g_localPlayer.rootNode or (g_localPlayer.graphicsRootNode)) or nil
+            if node ~= nil then
+                local x, _, z = getWorldTranslation(node)
+                playerX, playerZ = x, z
+            end
+        end)
+        for _, e in ipairs(edges) do
+            e.isEnd = math.abs(e.ux * mainX + e.uz * mainZ) < 0.8
+            local mx, mz = e.ax + e.ux * e.len * 0.5, e.az + e.uz * e.len * 0.5
+            e.dist = playerX ~= nil and math.sqrt((mx - playerX) ^ 2 + (mz - playerZ) ^ 2) or 0
+        end
+        table.sort(edges, function(p, q)
+            if p.isEnd ~= q.isEnd then
+                return p.isEnd
+            end
+            if p.isEnd and math.abs(p.dist - q.dist) > 5 then
+                return p.dist < q.dist
+            end
+            return p.len > q.len
+        end)
+    end
 
     local placed, rects = {}, {}
     local total = #blocks
@@ -653,7 +789,7 @@ function AutoBale.isPlaceFree(cx, cz, halfX, halfZ, height, light)
         return false
     end
     local halfHeight = math.max(1.8, height * 0.5 + 0.4)
-    local mask = collisionFlag("VEHICLE") + collisionFlag("DYNAMIC_OBJECT") + collisionFlag("TREE") + collisionFlag("PLAYER")
+    local mask = collisionFlag("VEHICLE") + collisionFlag("DYNAMIC_OBJECT") + collisionFlag("TREE")
     if not light then
         mask = mask + collisionFlag("STATIC_OBJECT") + collisionFlag("BUILDING")
     end
@@ -667,15 +803,17 @@ end
 -- Places for the blocks around the point (px, pz): rows of blocks side by side (north / east axes), the whole
 -- group centred on the point. When the place is not free, the group is moved ring after ring away from the point.
 -- Returns the same placements as getSlots (or nil when no place was found within POINT_SEARCH_MAX).
-function AutoBale.getSlotsAt(px, pz, blocks, pitchL, pitchW, gap, height, light)
+function AutoBale.getSlotsAt(px, pz, blocks, pitchL, pitchW, gap, height, light, maxRadius)
     for _, b in ipairs(blocks) do
         b.len = b.cols * pitchL
         b.depth = b.rows * pitchW
     end
 
+    -- rows of blocks (a row gets POINT_ROW_LENGTH metres long at most)
     local rows, cur = {}, nil
+    local rowLimit = AutoBale.POINT_ROW_LENGTH
     for i, b in ipairs(blocks) do
-        if cur == nil or (cur.width > 0 and cur.width + gap + b.len > AutoBale.POINT_ROW_LENGTH) then
+        if cur == nil or (cur.width > 0 and cur.width + gap + b.len > rowLimit) then
             cur = { first = i, last = i, width = 0, depth = 0 }
             rows[#rows + 1] = cur
         end
@@ -683,47 +821,102 @@ function AutoBale.getSlotsAt(px, pz, blocks, pitchL, pitchW, gap, height, light)
         cur.depth = math.max(cur.depth, b.depth)
         cur.last = i
     end
-    local width, depth = 0, 0
-    for r, row in ipairs(rows) do
-        width = math.max(width, row.width)
-        depth = depth + row.depth + (r > 1 and gap or 0)
-    end
 
-    local shifts = { { 0, 0 } }
-    local step = AutoBale.POINT_SEARCH_STEP
-    for radius = step, AutoBale.POINT_SEARCH_MAX, step do
-        local count = math.max(8, math.floor(2 * math.pi * radius / step))
-        for k = 0, count - 1 do
-            local a = 2 * math.pi * k / count
-            shifts[#shifts + 1] = { math.cos(a) * radius, math.sin(a) * radius }
-        end
-    end
-
-    for _, shift in ipairs(shifts) do
-        local x0 = px + shift[1] - width * 0.5
-        local z0 = pz + shift[2] - depth * 0.5
-        local placed, ok = {}, true
-        local zRow = z0
-        for _, row in ipairs(rows) do
-            local xRow = x0 + (width - row.width) * 0.5
-            if not AutoBale.isPlaceFree(xRow + row.width * 0.5, zRow + row.depth * 0.5, row.width * 0.5, row.depth * 0.5, height, light) then
-                ok = false
-                break
+    local function ringShifts(maxRadius)
+        local shifts = { { 0, 0 } }
+        local step = AutoBale.POINT_SEARCH_STEP
+        for radius = step, maxRadius, step do
+            local count = math.max(8, math.floor(2 * math.pi * radius / step))
+            for k = 0, count - 1 do
+                local a = 2 * math.pi * k / count
+                shifts[#shifts + 1] = { math.cos(a) * radius, math.sin(a) * radius }
             end
-            local x = xRow
+        end
+        return shifts
+    end
+
+    local taken = {}
+    local function overlapsTaken(cx, cz, hx, hz)
+        for _, t in ipairs(taken) do
+            if math.abs(cx - t.cx) < hx + t.hx and math.abs(cz - t.cz) < hz + t.hz then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- tries to put the given rows (list of row tables) as one group around the point; returns the shift or nil
+    local function findGroup(groupRows, shifts, placed)
+        local width, depth = 0, 0
+        for r, row in ipairs(groupRows) do
+            width = math.max(width, row.width)
+            depth = depth + row.depth + (r > 1 and gap or 0)
+        end
+        for _, shift in ipairs(shifts) do
+            local x0 = px + shift[1] - width * 0.5
+            local z0 = pz + shift[2] - depth * 0.5
+            local ok = true
+            local zRow = z0
+            local boxes = {}
+            for _, row in ipairs(groupRows) do
+                local xRow = x0 + (width - row.width) * 0.5
+                local cx, cz, hx, hz = xRow + row.width * 0.5, zRow + row.depth * 0.5, row.width * 0.5, row.depth * 0.5
+                if overlapsTaken(cx, cz, hx + 0.5, hz + 0.5) or not AutoBale.isPlaceFree(cx, cz, hx, hz, height, light) then
+                    ok = false
+                    break
+                end
+                boxes[#boxes + 1] = { cx = cx, cz = cz, hx = hx, hz = hz }
+                local x = xRow
+                for i = row.first, row.last do
+                    local b = blocks[i]
+                    placed[i] = { ox = x, oz = zRow, ux = 1, uz = 0, nx = 0, nz = 1, cols = b.cols, rows = b.rows, count = b.count }
+                    x = x + b.len + gap
+                end
+                zRow = zRow + row.depth + gap
+            end
+            if ok then
+                for _, box in ipairs(boxes) do
+                    taken[#taken + 1] = box
+                end
+                return math.sqrt(shift[1] * shift[1] + shift[2] * shift[2])
+            end
+        end
+        return nil
+    end
+
+    -- 1) everything in one place near the point
+    local placed = {}
+    local distance = findGroup(rows, ringShifts(maxRadius or AutoBale.POINT_SEARCH_MAX), placed)
+    if distance ~= nil then
+        placed.distance = distance
+        return placed
+    end
+    if maxRadius ~= nil then
+        return nil
+    end
+
+    -- 2) a big pile does not fit in one place: row after row, each in the nearest free place (also in smaller pieces)
+    local far = ringShifts(math.max(AutoBale.POINT_SCATTER_MAX, AutoBale.POINT_SEARCH_MAX))
+    placed, taken = {}, {}
+    local worst = 0
+    for _, row in ipairs(rows) do
+        local d = findGroup({ row }, far, placed)
+        if d == nil then
+            -- the row is split in single blocks
             for i = row.first, row.last do
-                local b = blocks[i]
-                placed[i] = { ox = x, oz = zRow, ux = 1, uz = 0, nx = 0, nz = 1, cols = b.cols, rows = b.rows, count = b.count }
-                x = x + b.len + gap
+                local single = { first = i, last = i, width = blocks[i].len, depth = blocks[i].depth }
+                local d2 = findGroup({ single }, far, placed)
+                if d2 == nil then
+                    return nil
+                end
+                worst = math.max(worst, d2)
             end
-            zRow = zRow + row.depth + gap
-        end
-        if ok then
-            placed.distance = math.sqrt(shift[1] * shift[1] + shift[2] * shift[2])
-            return placed
+        else
+            worst = math.max(worst, d)
         end
     end
-    return nil
+    placed.distance = worst
+    return placed
 end
 
 -- ---------------------------------------------------------------------------
@@ -750,10 +943,10 @@ local function getGroundHeight(x, z, ux, uz, nx, nz, halfLength, halfWidth)
     return h
 end
 
-function AutoBale.spawnBale(info, fillTypeIndex, fillLevel, x, y, z, ry, farmId, wrap)
+function AutoBale.spawnBale(info, fillTypeIndex, fillLevel, x, y, z, ry, farmId, wrap, rz)
     local mission = g_currentMission
     local baleObject = Bale.new(mission:getIsServer(), mission:getIsClient())
-    if baleObject:loadFromConfigXML(info.xmlFilename, x, y, z, 0, ry, 0) then
+    if baleObject:loadFromConfigXML(info.xmlFilename, x, y, z, 0, ry, rz or 0) then
         baleObject:setFillType(fillTypeIndex)
         baleObject:setFillLevel(fillLevel)
         baleObject:setOwnerFarmId(farmId, true)
@@ -767,20 +960,24 @@ function AutoBale.spawnBale(info, fillTypeIndex, fillLevel, x, y, z, ry, farmId,
                 logWarning("could not wrap a grass bale")
             end
         end
-        return true
+        return baleObject
     end
-    return false
+    return nil
 end
 
 -- Creates the bales of all blocks. The bale with the index `lastIndex` gets `lastLevel`, the others `level`.
 -- Returns how many bales were created and how many of them were the last (smaller) one.
-function AutoBale.spawnBlocks(info, seq, placements, pitchL, pitchW, size, farmId)
-    local height = info.round and info.diameter or info.height
+function AutoBale.spawnBlocks(info, seq, placements, pitchL, pitchW, size, farmId, skip)
+    -- round bales in stacks stand on their flat side (they cannot roll away)
+    local standing = info.round and size >= 2
+    local height = standing and info.width or (info.round and info.diameter or info.height)
     local halfLength = (info.round and info.diameter or info.length) * 0.5
-    local halfWidth = info.width * 0.5
+    local halfWidth = (standing and info.diameter or info.width) * 0.5
     local drop = size == 1 and 0.35 or AutoBale.STACK_DROP
     local created, partialCreated, index = 0, 0, 0
     local made = {}
+    local objects = {}
+    Logging.info("[AutoBale] spawn: %s round=%s size=%s standing=%s height=%.2f pitch %.2f x %.2f blocks=%d", tostring(info.xmlFilename), tostring(info.round), tostring(size), tostring(standing), height, pitchL, pitchW, #placements)
 
     for _, block in ipairs(placements) do
         local perLayer = block.cols * block.rows
@@ -788,18 +985,24 @@ function AutoBale.spawnBlocks(info, seq, placements, pitchL, pitchW, size, farmI
         for j = 0, block.count - 1 do
             index = index + 1
             local spec = seq[index]
+            if spec ~= nil and skip ~= nil and skip[index] then
+                spec = nil
+            end
             if spec ~= nil then
                 local layer = math.floor(j / perLayer)
                 local rest = j % perLayer
                 local row = math.floor(rest / block.cols)
                 local col = rest % block.cols
+                local layerHeight = height + AutoBale.LAYER_GAP
                 local t = (col + 0.5) * pitchL
                 local off = (row + 0.5) * pitchW
                 local x = block.ox + block.ux * t + block.nx * off
                 local z = block.oz + block.uz * t + block.nz * off
                 local ground = getGroundHeight(x, z, block.ux, block.uz, block.nx, block.nz, halfLength, halfWidth)
-                local y = ground + drop + height * 0.5 + layer * (height + AutoBale.LAYER_GAP)
-                if AutoBale.spawnBale(spec.info, spec.fillType, spec.level, x, y, z, ry, farmId, spec.wrap) then
+                local y = ground + drop + height * 0.5 + layer * layerHeight
+                local spawned = AutoBale.spawnBale(spec.info, spec.fillType, spec.level, x, y, z, ry, farmId, spec.wrap, standing and math.pi * 0.5 or 0)
+                if spawned ~= nil then
+                    objects[index] = spawned
                     created = created + 1
                     made[spec.kind] = (made[spec.kind] or 0) + 1
                     if spec.partial then
@@ -809,19 +1012,51 @@ function AutoBale.spawnBlocks(info, seq, placements, pitchL, pitchW, size, farmI
             end
         end
     end
-    return created, partialCreated, made
+    return created, partialCreated, made, objects
 end
 
 -- ---------------------------------------------------------------------------
 -- Main job (runs on the server)
 -- ---------------------------------------------------------------------------
 
+-- price per litre of a bale: wrapped grass is silage, the others are sold as what they are (dry windrows as hay)
+function AutoBale.salePrice(fillTypeIndex, wrapped)
+    local economy = g_currentMission ~= nil and g_currentMission.economyManager or nil
+    if economy == nil or economy.getPricePerLiter == nil then
+        return 0
+    end
+    local candidates = {}
+    if wrapped and FillType.SILAGE ~= nil then
+        candidates[#candidates + 1] = FillType.SILAGE
+    end
+    candidates[#candidates + 1] = fillTypeIndex
+    local name = g_fillTypeManager ~= nil and g_fillTypeManager:getFillTypeNameByIndex(fillTypeIndex) or nil
+    name = name ~= nil and string.upper(name) or ""
+    if string.find(name, "DRY", 1, true) ~= nil and FillType.HAY ~= nil then
+        candidates[#candidates + 1] = FillType.HAY
+    end
+    if string.find(name, "GRASS", 1, true) ~= nil and FillType.GRASS ~= nil then
+        candidates[#candidates + 1] = FillType.GRASS
+    end
+    if string.find(name, "STRAW", 1, true) ~= nil and FillType.STRAW ~= nil then
+        candidates[#candidates + 1] = FillType.STRAW
+    end
+    for _, ft in ipairs(candidates) do
+        local ok, price = pcall(economy.getPricePerLiter, economy, ft)
+        if ok and type(price) == "number" and price > 0 then
+            return price
+        end
+    end
+    return 0
+end
+
 -- px / pz: the point chosen on the map (the stacks are delivered there), nil = at the edge of the field
-function AutoBale.run(farmlandId, farmId, round, dryRun, stack, px, pz, wrapGrass)
+function AutoBale.run(farmlandId, farmId, round, dryRun, stack, px, pz, wrapGrass, sell)
+    AutoBale.addExtraKinds()
     local S = AutoBale.STATUS
     local toPoint = px ~= nil and pz ~= nil
     local result = { status = S.OK, farmlandId = farmlandId or 0, liters = 0, bales = 0, capacity = 0, partial = 0, stack = 1, rows = 0, cost = 0, dryRun = dryRun == true,
-        delivered = toPoint, fee = 0, nStraw = 0, nHay = 0, nGrass = 0, wrapped = wrapGrass == true, x = toPoint and math.floor(px + 0.5) or 0, z = toPoint and math.floor(pz + 0.5) or 0 }
+        delivered = toPoint, fee = 0, nStraw = 0, nHay = 0, nGrass = 0, wrapped = wrapGrass == true, sold = sell == true, income = 0, x = toPoint and math.floor(px + 0.5) or 0, z = toPoint and math.floor(pz + 0.5) or 0 }
     if toPoint and not AutoBale.isOnMap(px, pz) then
         result.status = S.NO_SPACE
         return result
@@ -900,10 +1135,10 @@ function AutoBale.run(farmlandId, farmId, round, dryRun, stack, px, pz, wrapGras
         end
         if g.kind == "straw" then
             result.nStraw = g.count
-        elseif g.kind == "hay" then
-            result.nHay = g.count
+        elseif g.kind == "hay" or (string.sub(g.kind, 1, 3) == "ft:" and AutoBale.isDryKind(g.kind)) then
+            result.nHay = (result.nHay or 0) + g.count
         else
-            result.nGrass = g.count
+            result.nGrass = (result.nGrass or 0) + g.count
         end
     end
 
@@ -916,24 +1151,25 @@ function AutoBale.run(farmlandId, farmId, round, dryRun, stack, px, pz, wrapGras
         return result
     end
 
-    -- only square bales are stacked, round bales roll away
-    local wanted = 1
-    if not info.round then
-        wanted = math.max(1, AutoBale.normalizeStack(stack))
-    end
+    -- square bales are stacked in blocks, round bales stand in stacks
+    local wanted = AutoBale.wantedFor(info, stack)
 
     local placements, size, pitchL, pitchW
     -- at a point: first with everything that stands there, then (when nothing was found) without buildings and scenery
-    for pass = 1, toPoint and 2 or 1 do
+    for pass = 1, sell and 0 or (toPoint and 2 or 1) do
+        local ladder = {}
         for _, s in ipairs(AutoBale.stackLadder(wanted)) do
+            ladder[#ladder + 1] = { s }
+        end
+        for _, step in ipairs(ladder) do
+            local s = step[1]
             local gapInside = s == 1 and AutoBale.GAP or AutoBale.STACK_GAP
-            local pl = (info.round and info.diameter or info.length) + gapInside
-            local pw = info.width + gapInside
-            local blocks = AutoBale.planBlocks(count, s)
+            local pl, pw = AutoBale.pitches(info, s, gapInside)
+            local blocks = AutoBale.planBlocks(count, s, step[2], step[3], info.round)
             local blockGap = s == 1 and 0 or AutoBale.BLOCK_GAP
             local found
             if toPoint then
-                local height = s * (info.round and info.diameter or info.height) + 0.3
+                local height = AutoBale.blockHeight(info, s)
                 found = AutoBale.getSlotsAt(px, pz, blocks, pl, pw, blockGap, height, pass == 2)
             else
                 found = AutoBale.getSlots(pts, farmlandId, blocks, pl, pw, blockGap)
@@ -950,6 +1186,9 @@ function AutoBale.run(farmlandId, farmId, round, dryRun, stack, px, pz, wrapGras
             end
             break
         end
+    end
+    if sell then
+        placements, size, pitchL, pitchW = {}, 1, 1, 1      -- sold: nothing is put on the ground
     end
     if placements == nil then
         result.status = S.NO_SPACE
@@ -980,14 +1219,33 @@ function AutoBale.run(farmlandId, farmId, round, dryRun, stack, px, pz, wrapGras
     for _, g in ipairs(groups) do
         result.left = result.left + AutoBale.clearStraw(farmlandId, pts, g.fillType, g.cells)
         for _ = 1, g.full do
-            seq[#seq + 1] = { info = g.info, fillType = g.fillType, level = g.info.capacity, kind = g.kind, wrap = g.wrap }
+            seq[#seq + 1] = { info = g.info, fillType = g.fillType, level = g.info.capacity, kind = AutoBale.baseKind(g.kind), wrap = g.wrap }
         end
         if g.partial then
-            seq[#seq + 1] = { info = g.info, fillType = g.fillType, level = g.rest, kind = g.kind, wrap = g.wrap, partial = true }
+            seq[#seq + 1] = { info = g.info, fillType = g.fillType, level = g.rest, kind = AutoBale.baseKind(g.kind), wrap = g.wrap, partial = true }
         end
     end
 
-    local created, partialCreated, made = AutoBale.spawnBlocks(info, seq, placements, pitchL, pitchW, size, farmId)
+    local created, partialCreated, made, objects
+    if sell then
+        created, partialCreated, made, objects = 0, 0, {}, {}
+        local income = 0
+        for _, spec in ipairs(seq) do
+            created = created + 1
+            if spec.partial then
+                partialCreated = partialCreated + 1
+            end
+            made[spec.kind] = (made[spec.kind] or 0) + 1
+            income = income + AutoBale.salePrice(spec.fillType, spec.wrap) * (spec.level or 0)
+        end
+        income = math.floor(income)
+        if income > 0 then
+            g_currentMission:addMoney(income, farmId, MoneyType ~= nil and MoneyType.HARVEST_INCOME or nil, true, true)
+        end
+        result.income = income
+    else
+        created, partialCreated, made, objects = AutoBale.spawnBlocks(info, seq, placements, pitchL, pitchW, size, farmId)
+    end
     result.nStraw, result.nHay, result.nGrass = made.straw or 0, made.hay or 0, made.grass or 0
     if partialCreated == 0 then
         result.partial = 0
@@ -995,6 +1253,236 @@ function AutoBale.run(farmlandId, farmId, round, dryRun, stack, px, pz, wrapGras
     result.bales = created - partialCreated
 
     AutoBale.totalBales = (AutoBale.totalBales or 0) + created
+
+    -- the bales created at the field edge can be delivered to a point chosen afterwards
+    if toPoint or sell then
+        AutoBale.lastJob = nil
+    else
+        AutoBale.lastJob = { farmId = farmId, farmlandId = farmlandId, seq = seq, info = info, wanted = wanted, count = count, objects = objects, result = result }
+    end
+    return result
+end
+
+-- ---------------------------------------------------------------------------
+-- Bales that already lie on a farmland (made earlier, by hand or by a baler): Farm Delivery takes them too
+-- ---------------------------------------------------------------------------
+function AutoBale.collectFieldBales(farmlandId, farmId)
+    local list = {}
+    local mission = g_currentMission
+    local farmland = g_farmlandManager ~= nil and g_farmlandManager:getFarmlandById(farmlandId) or nil
+    if mission == nil or farmland == nil then
+        return list
+    end
+    local pts = AutoBale.getFieldPolygon(AutoBale.getFarmlandField(farmland))
+    if #pts < 3 then
+        return list
+    end
+    local items = mission.itemSystem ~= nil and mission.itemSystem.itemsToSave or nil
+    if type(items) ~= "table" then
+        return list
+    end
+    for _, entry in pairs(items) do
+        local bale = type(entry) == "table" and (entry.item or entry) or nil
+        if type(bale) == "table" and bale.isRoundbale ~= nil and bale.nodeId ~= nil and bale.nodeId ~= 0
+            and bale.mountObject == nil and (farmId == nil or bale.ownerFarmId == farmId) then
+            local ok, alive = pcall(entityExists, bale.nodeId)
+            if ok and alive then
+                local okPos, x, _, z = pcall(getWorldTranslation, bale.nodeId)
+                if okPos and pointInPolygon(x, z, pts) then
+                    list[#list + 1] = bale
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function kindOfFillType(fillType)
+    if fillType == FillType.STRAW then
+        return "straw"
+    elseif fillType == FillType.GRASS_WINDROW or fillType == FillType.GRASS or fillType == FillType.SILAGE then
+        return "grass"
+    end
+    return "hay"
+end
+
+-- makes a delivery job of the bales on the farmland (the same as the job after the bales were created)
+function AutoBale.adoptBales(farmId, farmlandId)
+    local bales = AutoBale.collectFieldBales(farmlandId, farmId)
+    if #bales == 0 then
+        return nil
+    end
+    local roundCount = 0
+    for _, bale in ipairs(bales) do
+        if bale.isRoundbale then
+            roundCount = roundCount + 1
+        end
+    end
+    local round = roundCount * 2 >= #bales
+    local info = { xmlFilename = bales[1].xmlFilename, round = round, capacity = 0, width = 0, height = 0, length = 0, diameter = 0 }
+    local seq, objects, liters, wrapped = {}, {}, 0, false
+    for _, bale in ipairs(bales) do
+        if (bale.isRoundbale == true) == round then
+            local level = bale.getFillLevel ~= nil and bale:getFillLevel() or bale.fillLevel or 0
+            local capacity = bale.getCapacity ~= nil and bale:getCapacity() or level
+            local baleInfo = { xmlFilename = bale.xmlFilename, round = round, capacity = capacity,
+                width = bale.width or 1.2, height = bale.height or 0.9, length = bale.length or 2.4, diameter = bale.diameter or 1.8 }
+            info.width = math.max(info.width, baleInfo.width)
+            info.height = math.max(info.height, baleInfo.height)
+            info.length = math.max(info.length, baleInfo.length)
+            info.diameter = math.max(info.diameter, baleInfo.diameter)
+            info.capacity = math.max(info.capacity, capacity)
+            local wrap = (bale.wrappingState or 0) ~= 0
+            wrapped = wrapped or wrap
+            local index = #seq + 1
+            seq[index] = { info = baleInfo, fillType = bale.fillType, level = level, kind = kindOfFillType(bale.fillType), wrap = wrap }
+            objects[index] = bale
+            liters = liters + level
+        end
+    end
+    if #seq == 0 then
+        return nil
+    end
+    return { farmId = farmId, farmlandId = farmlandId, seq = seq, info = info, wanted = AutoBale.wantedFor(info, AutoBale.stackSize), count = #seq,
+        objects = objects, result = { capacity = info.capacity, liters = liters, wrapped = wrapped } }
+end
+
+-- sells the bales that lie on the farmland (made earlier by Auto Bale, by hand or by a baler)
+function AutoBale.sellFieldBales(farmId, farmlandId)
+    local S = AutoBale.STATUS
+    local result = { status = S.OK, farmlandId = farmlandId or 0, liters = 0, bales = 0, capacity = 0, partial = 0, stack = 1, rows = 0, cost = 0,
+        dryRun = false, delivered = false, fee = 0, nStraw = 0, nHay = 0, nGrass = 0, wrapped = false, x = 0, z = 0, sold = true, income = 0 }
+    local farmland = farmlandId ~= nil and g_farmlandManager:getFarmlandById(farmlandId) or nil
+    if farmland == nil or farmId == nil or g_farmlandManager:getFarmlandOwner(farmlandId) ~= farmId then
+        result.status = S.NOT_OWNER
+        return result
+    end
+    local bales = AutoBale.collectFieldBales(farmlandId, farmId)
+    if #bales == 0 then
+        result.status = S.NO_STRAW
+        return result
+    end
+    local income, liters = 0, 0
+    for _, bale in ipairs(bales) do
+        local level = bale.getFillLevel ~= nil and bale:getFillLevel() or bale.fillLevel or 0
+        local wrapped = (bale.wrappingState or 0) ~= 0
+        income = income + AutoBale.salePrice(bale.fillType, wrapped) * level
+        liters = liters + level
+        local kind = kindOfFillType(bale.fillType)
+        if kind == "straw" then
+            result.nStraw = result.nStraw + 1
+        elseif kind == "grass" then
+            result.nGrass = result.nGrass + 1
+            result.wrapped = result.wrapped or wrapped
+        else
+            result.nHay = result.nHay + 1
+        end
+        if bale.delete ~= nil then
+            bale:delete()
+        end
+    end
+    income = math.floor(income)
+    if income > 0 then
+        g_currentMission:addMoney(income, farmId, MoneyType ~= nil and MoneyType.HARVEST_INCOME or nil, true, true)
+    end
+    result.income = income
+    result.bales = #bales
+    result.liters = math.floor(liters)
+    AutoBale.lastJob = nil
+    return result
+end
+
+-- The bales were created at the field edge: now they are delivered to the point (px, pz). The bales at the
+-- field edge are removed and created again at the point (the ones the player already took away are not created again).
+function AutoBale.deliver(farmId, px, pz, farmlandId)
+    local S = AutoBale.STATUS
+    local job = AutoBale.lastJob
+    if farmlandId ~= nil and (job == nil or job.farmlandId ~= farmlandId or job.farmId ~= farmId) then
+        -- no job of this farmland: the bales that already lie on it are delivered
+        local okAdopt, adopted = pcall(AutoBale.adoptBales, farmId, farmlandId)
+        job = okAdopt and adopted or nil
+        AutoBale.lastJob = job
+    end
+    local result = { status = S.OK, farmlandId = job ~= nil and job.farmlandId or farmlandId or 0, liters = 0, bales = 0, capacity = 0, partial = 0, stack = 1, rows = 0, cost = 0,
+        dryRun = false, delivered = true, fee = 0, nStraw = 0, nHay = 0, nGrass = 0, wrapped = false, x = math.floor(px + 0.5), z = math.floor(pz + 0.5) }
+    if job == nil or job.farmId ~= farmId then
+        result.status = S.NO_STRAW
+        return result
+    end
+    if not AutoBale.isOnMap(px, pz) then
+        result.status = S.NO_SPACE
+        return result
+    end
+
+    local skip = {}
+    local count = 0
+    for index = 1, #job.seq do
+        local obj = job.objects[index]
+        local alive = obj ~= nil and obj.nodeId ~= nil and obj.nodeId ~= 0 and entityExists(obj.nodeId)
+        if alive then
+            count = count + 1
+        else
+            skip[index] = true
+        end
+    end
+    if count == 0 then
+        AutoBale.lastJob = nil
+        result.status = S.NO_STRAW
+        return result
+    end
+
+    local info = job.info
+    local placements, size, pitchL, pitchW
+    -- first as near to the point as possible (also between fences and poles), then further away
+    local passes = { { false, 12 }, { true, 12 }, { false, nil }, { true, nil } }
+    for _, pass in ipairs(passes) do
+        for _, s in ipairs(AutoBale.stackLadder(job.wanted)) do
+            local gapInside = s == 1 and AutoBale.GAP or AutoBale.STACK_GAP
+            local pl, pw = AutoBale.pitches(info, s, gapInside)
+            local blocks = AutoBale.planBlocks(count, s, nil, nil, info.round)
+            local blockGap = s == 1 and 0 or AutoBale.BLOCK_GAP
+            local height = AutoBale.blockHeight(info, s)
+            local found = AutoBale.getSlotsAt(px, pz, blocks, pl, pw, blockGap, height, pass[1], pass[2])
+            if found ~= nil then
+                placements, size, pitchL, pitchW = found, s, pl, pw
+                break
+            end
+        end
+        if placements ~= nil then
+            break
+        end
+    end
+    if placements == nil then
+        result.status = S.NO_SPACE
+        return result
+    end
+
+    if not AutoBale.canPay(farmId, AutoBale.deliveryFee) then
+        result.status = S.NO_MONEY
+        return result
+    end
+    AutoBale.charge(farmId, AutoBale.deliveryFee)
+    result.fee = AutoBale.deliveryFee
+
+    -- remove the bales at the field edge and create the ones that are left at the point
+    local compact = {}
+    for index = 1, #job.seq do
+        if not skip[index] then
+            compact[#compact + 1] = job.seq[index]
+            local obj = job.objects[index]
+            if obj.delete ~= nil then
+                obj:delete()
+            end
+        end
+    end
+    local created, partialCreated, made = AutoBale.spawnBlocks(info, compact, placements, pitchL, pitchW, size, farmId)
+    result.nStraw, result.nHay, result.nGrass = made.straw or 0, made.hay or 0, made.grass or 0
+    result.bales = created - partialCreated
+    result.stack = size
+    result.capacity = job.result.capacity
+    result.liters = job.result.liters
+    result.wrapped = job.result.wrapped
+    AutoBale.lastJob = nil
     return result
 end
 
@@ -1014,6 +1502,8 @@ function AutoBale.formatResult(r)
         local text
         if r.dryRun then
             text = string.format(getText("autobale_preview"), id, r.liters, total)
+        elseif r.sold then
+            text = string.format(getText("autobale_doneSold"), id, total, formatMoney(r.income or 0))
         elseif r.delivered then
             text = string.format(getText("autobale_doneAt"), id, total, r.x or 0, r.z or 0)
         else
@@ -1057,6 +1547,13 @@ function AutoBale.formatResult(r)
 end
 
 function AutoBale.showResult(r)
+    -- the Farm Delivery of a farmland ends only when the bales were delivered (or there is nothing left to deliver)
+    if r.delivered and (r.status == AutoBale.STATUS.OK or r.status == AutoBale.STATUS.NO_STRAW) then
+        AutoBale.waiting = nil
+    end
+    if r.sold and (r.status == AutoBale.STATUS.OK or r.status == AutoBale.STATUS.NO_STRAW) then
+        AutoBale.waiting = nil
+    end
     AutoBale.notify(AutoBale.formatResult(r))
 end
 
@@ -1073,13 +1570,15 @@ function AutoBaleRequestEvent.emptyNew()
     return Event.new(AutoBaleRequestEvent_mt)
 end
 
-function AutoBaleRequestEvent.new(farmlandId, round, dryRun, stack, px, pz, wrapGrass)
+function AutoBaleRequestEvent.new(farmlandId, round, dryRun, stack, px, pz, wrapGrass, deliver, sell)
     local self = AutoBaleRequestEvent.emptyNew()
     self.farmlandId = farmlandId
     self.round = round == true
     self.dryRun = dryRun == true
     self.stack = AutoBale.normalizeStack(stack)
     self.wrapGrass = wrapGrass ~= false
+    self.deliver = deliver == true
+    self.sell = sell == true
     self.hasPoint = px ~= nil and pz ~= nil
     self.x = px or 0
     self.z = pz or 0
@@ -1092,6 +1591,8 @@ function AutoBaleRequestEvent:readStream(streamId, connection)
     self.dryRun = streamReadBool(streamId)
     self.stack = streamReadUInt8(streamId)
     self.wrapGrass = streamReadBool(streamId)
+    self.deliver = streamReadBool(streamId)
+    self.sell = streamReadBool(streamId)
     self.hasPoint = streamReadBool(streamId)
     if self.hasPoint then
         self.x = streamReadFloat32(streamId)
@@ -1106,6 +1607,8 @@ function AutoBaleRequestEvent:writeStream(streamId, connection)
     streamWriteBool(streamId, self.dryRun)
     streamWriteUInt8(streamId, self.stack or 4)
     streamWriteBool(streamId, self.wrapGrass ~= false)
+    streamWriteBool(streamId, self.deliver == true)
+    streamWriteBool(streamId, self.sell == true)
     streamWriteBool(streamId, self.hasPoint == true)
     if self.hasPoint then
         streamWriteFloat32(streamId, self.x)
@@ -1130,7 +1633,14 @@ function AutoBaleRequestEvent:run(connection)
     if self.hasPoint then
         px, pz = self.x, self.z
     end
-    local result = AutoBale.run(self.farmlandId, farmId, self.round, self.dryRun, self.stack, px, pz, self.wrapGrass)
+    local result
+    if self.deliver and self.sell then
+        result = AutoBale.sellFieldBales(farmId, self.farmlandId)
+    elseif self.deliver and px ~= nil then
+        result = AutoBale.deliver(farmId, px, pz, self.farmlandId)
+    else
+        result = AutoBale.run(self.farmlandId, farmId, self.round, self.dryRun, self.stack, px, pz, self.wrapGrass, self.sell)
+    end
     connection:sendEvent(AutoBaleResultEvent.new(result))
 end
 
@@ -1169,6 +1679,8 @@ function AutoBaleResultEvent:readStream(streamId, connection)
         nHay = streamReadInt32(streamId),
         nGrass = streamReadInt32(streamId),
         wrapped = streamReadBool(streamId),
+        sold = streamReadBool(streamId),
+        income = streamReadInt32(streamId),
     }
     self:run(connection)
 end
@@ -1193,6 +1705,8 @@ function AutoBaleResultEvent:writeStream(streamId, connection)
     streamWriteInt32(streamId, r.nHay or 0)
     streamWriteInt32(streamId, r.nGrass or 0)
     streamWriteBool(streamId, r.wrapped == true)
+    streamWriteBool(streamId, r.sold == true)
+    streamWriteInt32(streamId, r.income or 0)
 end
 
 function AutoBaleResultEvent:run(connection)
@@ -1202,16 +1716,30 @@ function AutoBaleResultEvent:run(connection)
 end
 
 -- entry point for the button and the console; px / pz = point chosen on the map (nil = at the field edge)
-function AutoBale.request(farmlandId, dryRun, px, pz)
+function AutoBale.request(farmlandId, dryRun, px, pz, deliver, sell)
     local mission = g_currentMission
+    if not dryRun and not deliver and px == nil and not sell then
+        -- the bales are created at the field edge: the button now offers "Farm Delivery" for this farmland
+        AutoBale.waiting = farmlandId
+    end
     if mission == nil or farmlandId == nil then
         return false
     end
     if mission:getIsServer() then
-        local result = AutoBale.run(farmlandId, mission:getFarmId(), AutoBale.useRoundBales, dryRun, AutoBale.stackSize, px, pz, AutoBale.wrapGrass)
+        local result
+        if deliver and sell then
+            result = AutoBale.sellFieldBales(mission:getFarmId(), farmlandId)
+        elseif deliver and px ~= nil then
+            result = AutoBale.deliver(mission:getFarmId(), px, pz, farmlandId)
+        else
+            result = AutoBale.run(farmlandId, mission:getFarmId(), AutoBale.useRoundBales, dryRun, AutoBale.stackSize, px, pz, AutoBale.wrapGrass, sell)
+        end
+        if not dryRun and not deliver and px == nil and result.status ~= AutoBale.STATUS.OK then
+            AutoBale.waiting = nil
+        end
         AutoBale.showResult(result)
     elseif g_client ~= nil then
-        g_client:getServerConnection():sendEvent(AutoBaleRequestEvent.new(farmlandId, AutoBale.useRoundBales, dryRun, AutoBale.stackSize, px, pz, AutoBale.wrapGrass))
+        g_client:getServerConnection():sendEvent(AutoBaleRequestEvent.new(farmlandId, AutoBale.useRoundBales, dryRun, AutoBale.stackSize, px, pz, AutoBale.wrapGrass, deliver, sell))
     end
     return true
 end
@@ -1283,6 +1811,69 @@ function AutoBale.onLoadMapFinished(self, superFunc)
         callback = AutoBale.onButton,
         isActive = false,
     }
+
+    -- "Sell Bales" sits directly under "Auto Bale" / "Farm Delivery"
+    if actions.AUTO_BALE_SELL == nil then
+        makeRoomAt(actions, self.contextActions, actions.AUTO_BALE + 1)
+        actions.AUTO_BALE_SELL = actions.AUTO_BALE + 1
+    end
+    self.contextActions[actions.AUTO_BALE_SELL] = {
+        title = getText("autobale_sellButton"),
+        callback = AutoBale.onSellButton,
+        isActive = false,
+    }
+end
+
+-- true when straw, hay or grass windrows lie on the field. The button is only shown then.
+-- The answer is kept for a second, the menu asks again and again.
+local balableCache = {}
+function AutoBale.fieldHasBalable(farmland)
+    AutoBale.addExtraKinds()
+    local now = g_time
+    local cached = balableCache[farmland.id]
+    if cached ~= nil and now ~= nil and cached.time ~= nil and now - cached.time < 1000 then
+        return cached.value
+    end
+    local value = false
+    local ok = pcall(function()
+        local pts = AutoBale.getFieldPolygon(AutoBale.getFarmlandField(farmland))
+        if #pts < 3 then
+            return
+        end
+        for _, kind in ipairs(AutoBale.KINDS) do
+            local fillTypeIndex = AutoBale.getKindFillType(kind)
+            if fillTypeIndex ~= nil then
+                local _, total = AutoBale.scan(farmland.id, pts, fillTypeIndex)
+                if total > 0 then
+                    value = true
+                    return
+                end
+            end
+        end
+    end)
+    if not ok then
+        value = true        -- when the field cannot be read the button stays available
+    end
+    balableCache[farmland.id] = { value = value, time = now }
+    return value
+end
+
+local balesCache = {}
+function AutoBale.fieldHasBales(farmland)
+    local now = g_time
+    local cached = balesCache[farmland.id]
+    if cached ~= nil and now ~= nil and cached.time ~= nil and now - cached.time < 1000 then
+        return cached.value
+    end
+    local value = false
+    local ok, count = pcall(function()
+        return #AutoBale.collectFieldBales(farmland.id, g_currentMission:getFarmId())
+    end)
+    if ok and count ~= nil and count > 0 then
+        value = true
+    end
+    balesCache[farmland.id] = { value = value, time = now }
+    return value
 end
 
 function AutoBale.setMapInputContext(self, superFunc, ...)
@@ -1292,20 +1883,136 @@ function AutoBale.setMapInputContext(self, superFunc, ...)
     if actions == nil or actions.AUTO_BALE == nil or self.contextActions == nil then
         return
     end
+    local sellAction = actions.AUTO_BALE_SELL ~= nil and self.contextActions[actions.AUTO_BALE_SELL] or nil
+    if sellAction ~= nil then
+        local sellFarmland = self.selectedFarmland
+        sellAction.isActive = sellFarmland ~= nil and AutoBale.isOwnFarmland(sellFarmland)
+            and (AutoBale.waiting == sellFarmland.id or AutoBale.fieldHasBales(sellFarmland))
+    end
     local action = self.contextActions[actions.AUTO_BALE]
     if action == nil then
         return
     end
 
     local farmland = self.selectedFarmland
+    if farmland ~= nil and AutoBale.waiting == farmland.id and AutoBale.isOwnFarmland(farmland) then
+        -- the bales were created: the button becomes "Farm Delivery"
+        action.title = getText("autobale_deliverButton")
+        action.isActive = true
+        return
+    end
+    if farmland ~= nil and AutoBale.isOwnFarmland(farmland) and not AutoBale.fieldHasBalable(farmland) and AutoBale.fieldHasBales(farmland) then
+        -- no windrows, but bales on the field: they can be delivered
+        action.title = getText("autobale_deliverButton")
+        action.isActive = true
+        return
+    end
+    action.title = getText("autobale_button")
     action.isActive = farmland ~= nil
         and AutoBale.isOwnFarmland(farmland)
         and AutoBale.getFarmlandField(farmland) ~= nil
+        and AutoBale.fieldHasBalable(farmland)
 end
 
 -- ---------------------------------------------------------------------------
 -- Choosing the delivery point on the map (client)
 -- ---------------------------------------------------------------------------
+
+-- where the player stands (or his vehicle): any land, also the land of others
+function AutoBale.getHerePoint()
+    local x, z
+    if g_localPlayer ~= nil and g_localPlayer.getPosition ~= nil then
+        local px, _, pz = g_localPlayer:getPosition()
+        x, z = px, pz
+    end
+    local vehicle = g_currentMission ~= nil and g_currentMission.controlledVehicle or nil
+    if vehicle ~= nil and vehicle.rootNode ~= nil then
+        local vx, _, vz = getWorldTranslation(vehicle.rootNode)
+        x, z = vx, vz
+    end
+    return x, z
+end
+
+-- the farmhouse of the farm
+function AutoBale.getFarmPoint()
+    local mission = g_currentMission
+    local farmId = mission ~= nil and mission:getFarmId() or nil
+    local system = mission ~= nil and mission.placeableSystem or nil
+    if system ~= nil and system.placeables ~= nil and farmId ~= nil then
+        for _, placeable in pairs(system.placeables) do
+            local owner = placeable.getOwnerFarmId ~= nil and placeable:getOwnerFarmId() or placeable.ownerFarmId
+            local category = placeable.storeItem ~= nil and placeable.storeItem.categoryName or nil
+            if owner == farmId and placeable.rootNode ~= nil and type(category) == "string" and string.find(string.lower(category), "farmhouse") ~= nil then
+                local x, _, z = getWorldTranslation(placeable.rootNode)
+                return x, z
+            end
+        end
+    end
+    return nil, nil
+end
+
+-- the nearest selling point that buys straw (or hay / grass): selling stations of the map and of placeables
+function AutoBale.getSellPoint()
+    local hx, hz = AutoBale.getHerePoint()
+    local wanted = {}
+    for _, kind in ipairs(AutoBale.KINDS) do
+        local index = AutoBale.getKindFillType(kind)
+        if index ~= nil then
+            wanted[#wanted + 1] = index
+        end
+    end
+    local stations = {}
+    local function addStation(station, node)
+        if type(station) == "table" then
+            stations[#stations + 1] = { station = station, node = node }
+        end
+    end
+    local mission = g_currentMission
+    local system = mission ~= nil and mission.placeableSystem or nil
+    if system ~= nil and system.placeables ~= nil then
+        for _, placeable in pairs(system.placeables) do
+            local spec = placeable.spec_sellingStation
+            if spec ~= nil then
+                addStation(spec.sellingStation, placeable.rootNode)
+            end
+        end
+    end
+    local economy = mission ~= nil and mission.economyManager or nil
+    if economy ~= nil and type(economy.sellingStations) == "table" then
+        for _, entry in pairs(economy.sellingStations) do
+            addStation(entry.station or entry, nil)
+        end
+    end
+    local best, bestDistance = nil, math.huge
+    for _, entry in ipairs(stations) do
+        local station = entry.station
+        local accepts = false
+        if type(station.acceptedFillTypes) == "table" then
+            for _, index in ipairs(wanted) do
+                if station.acceptedFillTypes[index] then
+                    accepts = true
+                end
+            end
+        end
+        if accepts then
+            local node = entry.node or station.rootNode or station.node
+            if node == nil and type(station.unloadTriggers) == "table" and station.unloadTriggers[1] ~= nil then
+                node = station.unloadTriggers[1].exactFillRootNode or station.unloadTriggers[1].triggerNode
+            end
+            if node ~= nil then
+                local x, _, z = getWorldTranslation(node)
+                local d = hx ~= nil and ((x - hx) ^ 2 + (z - hz) ^ 2) or 0
+                if d < bestDistance then
+                    best, bestDistance = { x = x, z = z }, d
+                end
+            end
+        end
+    end
+    if best == nil then
+        return nil, nil
+    end
+    return best.x, best.z
+end
 
 -- true when the click on the map can be caught (the hooks at the bottom of the file are installed)
 function AutoBale.canPick()
@@ -1313,7 +2020,10 @@ function AutoBale.canPick()
 end
 
 function AutoBale.startPicking(farmlandId)
-    AutoBale.picking = { farmlandId = farmlandId }
+    logInfo("waiting for the click on the map (farmland " .. tostring(farmlandId) .. ")")
+    AutoBale.picking = { farmlandId = farmlandId, startX = AutoBale.mouseX, startY = AutoBale.mouseY }
+    AutoBale.pickCount = nil
+    AutoBale.previewCache = nil
     AutoBale.notify(getText("autobale_pick"))
 end
 
@@ -1328,24 +2038,41 @@ end
 
 -- the point was chosen: now the job is done
 function AutoBale.finishPicking(worldX, worldZ)
+    logInfo(string.format("point chosen %.1f / %.1f", worldX, worldZ))
     local picking = AutoBale.picking
     AutoBale.picking = nil
     if picking ~= nil then
-        AutoBale.request(picking.farmlandId, false, worldX, worldZ)
+        -- "waiting" stays: it is cleared only when the delivery worked (no money or no space must not cancel it)
+        AutoBale.waiting = picking.farmlandId
+        AutoBale.request(picking.farmlandId, false, worldX, worldZ, true)
     end
 end
 
 -- InGameMenuMapFrame:onClickMap(element, worldX, worldZ)
-function AutoBale.onClickMap(self, superFunc, element, worldX, worldZ, ...)
-    if AutoBale.picking ~= nil and type(worldX) == "number" and type(worldZ) == "number" then
-        AutoBale.finishPicking(worldX, worldZ)
-        return
+function AutoBale.onClickMap(self, superFunc, ...)
+    if AutoBale.picking ~= nil then
+        local args = { ... }
+        logInfo("onClickMap while picking, args: " .. tostring(args[1]) .. ", " .. tostring(args[2]) .. ", " .. tostring(args[3]))
+        -- the world position is the last two numbers of the call
+        local nums = {}
+        for i = 1, select("#", ...) do
+            if type(args[i]) == "number" then
+                nums[#nums + 1] = args[i]
+            end
+        end
+        if #nums >= 2 then
+            AutoBale.finishPicking(nums[#nums - 1], nums[#nums])
+            return
+        end
     end
-    return superFunc(self, element, worldX, worldZ, ...)
+    return superFunc(self, ...)
 end
 
 -- InGameMenuMapFrame:onClickHotspot(element, hotspot): a click on an icon of the map is a point, too
 function AutoBale.onClickHotspot(self, superFunc, element, hotspot, ...)
+    if AutoBale.picking ~= nil then
+        logInfo("onClickHotspot while picking: " .. tostring(hotspot))
+    end
     if AutoBale.picking ~= nil and hotspot ~= nil then
         local x, z = hotspot.worldX, hotspot.worldZ
         if (x == nil or z == nil) and hotspot.getWorldPosition ~= nil then
@@ -1361,13 +2088,129 @@ end
 
 -- the map is closed while the point is asked for: nothing happens
 function AutoBale.onFrameClose(self)
+    if AutoBale.picking ~= nil then
+        logInfo("map closed, picking cancelled")
+    end
     AutoBale.cancelPicking(true)
 end
 
 -- a line at the top of the map while the point is asked for
+-- size (width east-west, depth north-south) of all blocks together, laid out like getSlotsAt does
+function AutoBale.layoutSize(blocks, pitchL, pitchW, gap)
+    local rows, cur = {}, nil
+    for _, b in ipairs(blocks) do
+        local len, depth = b.cols * pitchL, b.rows * pitchW
+        if cur == nil or (cur.width > 0 and cur.width + gap + len > AutoBale.POINT_ROW_LENGTH) then
+            cur = { width = 0, depth = 0 }
+            rows[#rows + 1] = cur
+        end
+        cur.width = cur.width + (cur.width > 0 and gap or 0) + len
+        cur.depth = math.max(cur.depth, depth)
+    end
+    local width, depth = 0, 0
+    for r, row in ipairs(rows) do
+        width = math.max(width, row.width)
+        depth = depth + row.depth + (r > 1 and gap or 0)
+    end
+    return width, depth
+end
+
+-- what the bales waiting at the field edge need at the world point (x, z):
+-- returns width, depth and "ok" (free), "warn" (free when fences and scenery are ignored) or "blocked"
+function AutoBale.previewAt(x, z)
+    local job = AutoBale.lastJob
+    if job == nil then
+        return nil
+    end
+    local count = AutoBale.pickCount
+    if count == nil then
+        count = 0
+        for index = 1, #job.seq do
+            local obj = job.objects[index]
+            if obj ~= nil and obj.nodeId ~= nil and obj.nodeId ~= 0 and entityExists(obj.nodeId) then
+                count = count + 1
+            end
+        end
+        AutoBale.pickCount = count
+    end
+    if count == 0 then
+        return nil
+    end
+    local info = job.info
+    local firstW, firstD
+    for _, light in ipairs({ false, true }) do
+        for _, st in ipairs(AutoBale.stackLadder(job.wanted)) do
+            local gapInside = st == 1 and AutoBale.GAP or AutoBale.STACK_GAP
+            local pl, pw = AutoBale.pitches(info, st, gapInside)
+            local blocks = AutoBale.planBlocks(count, st, nil, nil, info.round)
+            local blockGap = st == 1 and 0 or AutoBale.BLOCK_GAP
+            local w, d = AutoBale.layoutSize(blocks, pl, pw, blockGap)
+            if firstW == nil then
+                firstW, firstD = w, d
+            end
+            local height = AutoBale.blockHeight(info, st)
+            if AutoBale.getSlotsAt(x, z, blocks, pl, pw, blockGap, height, light, 0.1) ~= nil then
+                return w, d, light and "warn" or "ok"
+            end
+        end
+    end
+    return firstW, firstD, "blocked"
+end
+
+local previewColors = { ok = { 0.1, 0.85, 0.2 }, warn = { 0.95, 0.8, 0.1 }, blocked = { 0.95, 0.15, 0.1 } }
+
+-- the frame around the place the bales need, at the mouse pointer (green = free, yellow = free between fences / scenery, red = no room)
+function AutoBale.drawPreview(frame)
+    if AutoBale.picking ~= nil and AutoBale.picking.dragging then
+        return
+    end
+    local mx, my = AutoBale.mouseX, AutoBale.mouseY
+    local map = frame ~= nil and frame.ingameMap or nil
+    if mx == nil or map == nil or map.localToWorldPos == nil or drawFilledRect == nil then
+        return
+    end
+    local wx, wz = map:localToWorldPos(mx, my)
+    local wx2, wz2 = map:localToWorldPos(mx + 0.01, my + 0.01)
+    if type(wx) ~= "number" or type(wx2) ~= "number" then
+        return
+    end
+    -- the check is repeated only when the pointer moved by more than a metre and at most every 200 ms
+    local now = g_time or 0
+    local cache = AutoBale.previewCache
+    if cache == nil or (now - cache.time > 200 and (math.abs(cache.x - wx) > 1 or math.abs(cache.z - wz) > 1)) or now < cache.time then
+        local w, d, state = AutoBale.previewAt(wx, wz)
+        cache = { x = wx, z = wz, w = w, d = d, state = state, time = now }
+        AutoBale.previewCache = cache
+    end
+    if cache.w == nil then
+        return
+    end
+    local metersPerX = math.abs(wx2 - wx) / 0.01
+    local metersPerY = math.abs(wz2 - wz) / 0.01
+    if metersPerX <= 0 or metersPerY <= 0 then
+        return
+    end
+    local halfW, halfH = cache.w * 0.5 / metersPerX, cache.d * 0.5 / metersPerY
+    local color = previewColors[cache.state] or previewColors.blocked
+    local left, bottom, width, height = mx - halfW, my - halfH, halfW * 2, halfH * 2
+    drawFilledRect(left, bottom, width, height, color[1], color[2], color[3], 0.3)
+    local t = 0.002
+    drawFilledRect(left, bottom, width, t, color[1], color[2], color[3], 0.9)
+    drawFilledRect(left, bottom + height - t, width, t, color[1], color[2], color[3], 0.9)
+    drawFilledRect(left, bottom, t, height, color[1], color[2], color[3], 0.9)
+    drawFilledRect(left + width - t, bottom, t, height, color[1], color[2], color[3], 0.9)
+end
+
 function AutoBale.drawPickHint(self)
     if AutoBale.picking == nil then
         return
+    end
+    local ok, err = pcall(function()
+        AutoBale.drawPreview(self)
+    end)
+    if not ok and not AutoBale.previewErrorLogged then
+        AutoBale.previewErrorLogged = true
+        logWarning("preview error: " .. tostring(err))
     end
     pcall(function()
         setTextBold(true)
@@ -1403,10 +2246,37 @@ end
 
 -- after the questions: the point is asked on the map, or the job starts at once
 function AutoBale.proceed(farmlandId)
+    if YesNoDialog ~= nil and YesNoDialog.show ~= nil then
+        AutoBale.pendingSellFarmlandId = farmlandId
+        YesNoDialog.show(AutoBale.onSellChoice, AutoBale, getText("autobale_askSellNow"), getText("autobale_button"))
+    else
+        AutoBale.proceedAfterSell(farmlandId, false)
+    end
+end
+
+-- Yes = the bales are sold at once, No = the bales are put at the field edge / delivered to a point
+function AutoBale.onSellChoice(first, second)
+    local yes = second
+    if second == nil then
+        yes = first
+    end
+    local farmlandId = AutoBale.pendingSellFarmlandId
+    AutoBale.pendingSellFarmlandId = nil
+    if farmlandId ~= nil then
+        AutoBale.proceedAfterSell(farmlandId, yes == true)
+    end
+end
+
+function AutoBale.proceedAfterSell(farmlandId, sell)
+    logInfo("proceed, pick available: " .. tostring(AutoBale.canPick()) .. ", sell: " .. tostring(sell))
+    if sell then
+        AutoBale.request(farmlandId, false, nil, nil, false, true)
+        return
+    end
+    -- first the bales are created (at the field edge), then they are delivered to the point chosen on the map
+    AutoBale.request(farmlandId, false)
     if AutoBale.canPick() then
         AutoBale.startPicking(farmlandId)
-    else
-        AutoBale.request(farmlandId, false)
     end
 end
 
@@ -1432,23 +2302,372 @@ function AutoBale.onConfirm(first, second)
     local farmlandId = AutoBale.pendingFarmlandId
     AutoBale.pendingFarmlandId = nil
     if yes == true and farmlandId ~= nil then
-        if YesNoDialog ~= nil and YesNoDialog.show ~= nil and AutoBale.fieldHasGrass(farmlandId) then
-            AutoBale.pendingGrassFarmlandId = farmlandId
-            YesNoDialog.show(AutoBale.onGrassChoice, AutoBale, string.format(getText("autobale_askGrass"), tostring(farmlandId)), getText("autobale_button"))
+        if YesNoDialog ~= nil and YesNoDialog.show ~= nil then
+            AutoBale.pendingShapeFarmlandId = farmlandId
+            YesNoDialog.show(AutoBale.onShapeChoice, AutoBale, getText("autobale_askShape"), getText("autobale_button"))
         else
-            AutoBale.proceed(farmlandId)
+            AutoBale.afterShape(farmlandId)
         end
+    end
+end
+
+-- after the bale shape is known: the question about fresh grass (if there is grass), then the job starts
+function AutoBale.afterShape(farmlandId)
+    if YesNoDialog ~= nil and YesNoDialog.show ~= nil and AutoBale.fieldHasGrass(farmlandId) then
+        AutoBale.pendingGrassFarmlandId = farmlandId
+        YesNoDialog.show(AutoBale.onGrassChoice, AutoBale, string.format(getText("autobale_askGrass"), tostring(farmlandId)), getText("autobale_button"))
+    else
+        AutoBale.proceed(farmlandId)
+    end
+end
+
+-- Yes = square bales, No = round bales
+function AutoBale.onShapeChoice(first, second)
+    local yes = second
+    if second == nil then
+        yes = first
+    end
+    local farmlandId = AutoBale.pendingShapeFarmlandId
+    AutoBale.pendingShapeFarmlandId = nil
+    if farmlandId ~= nil then
+        AutoBale.useRoundBales = yes ~= true
+        AutoBale.afterShape(farmlandId)
+    end
+end
+
+
+-- The map element may keep its own reference to the click function (taken when the menu was built), so the
+-- hook on the class alone is not enough: the click callbacks of the map elements of this frame are wrapped, too.
+local wrappedCallbacks = {}
+function AutoBale.hookMapElements(frame)
+    if frame == nil then
+        return
+    end
+    local function wrapOwner(owner, label)
+        if type(owner) ~= "table" then
+            return
+        end
+        for key, value in pairs(owner) do
+            if type(key) == "string" and type(value) == "function" and string.find(key, "^onClick") ~= nil
+                and string.find(key, "Callback$") ~= nil and not wrappedCallbacks[value] then
+                local orig = value
+                local isHotspot = string.find(key, "Hotspot") ~= nil
+                local wrapper = function(...)
+                    if AutoBale.picking ~= nil then
+                        logInfo("callback " .. label .. "." .. key .. " while picking")
+                        local nums = {}
+                        local args = { ... }
+                        for i = 1, select("#", ...) do
+                            if type(args[i]) == "number" then
+                                nums[#nums + 1] = args[i]
+                            end
+                        end
+                        if not isHotspot and #nums >= 2 then
+                            AutoBale.finishPicking(nums[#nums - 1], nums[#nums])
+                            return
+                        end
+                    end
+                    return orig(...)
+                end
+                wrappedCallbacks[wrapper] = true
+                wrappedCallbacks[orig] = true
+                owner[key] = wrapper
+                logInfo("wrapped " .. label .. "." .. key)
+            end
+        end
+    end
+    wrapOwner(frame, "frame")
+    for name, element in pairs(frame) do
+        if type(name) == "string" and type(element) == "table" and name ~= "target" and name ~= "parent" then
+            wrapOwner(element, name)
+        end
+    end
+end
+
+
+-- ---------------------------------------------------------------------------
+-- Mouse fallback: the click on the map does not reach onClickMap on every setup, so while the point is asked
+-- for, the left mouse click is converted to a world position here (and everything is written to the log).
+-- ---------------------------------------------------------------------------
+
+local function describeTable(label, tbl, seen)
+    if type(tbl) ~= "table" then
+        return
+    end
+    local parts = {}
+    for key, value in pairs(tbl) do
+        if type(key) == "string" then
+            local t = type(value)
+            if t == "number" or t == "boolean" or t == "string" then
+                parts[#parts + 1] = key .. "=" .. tostring(value)
+            elseif t == "function" then
+                parts[#parts + 1] = key .. "()"
+            else
+                parts[#parts + 1] = key .. ":" .. t
+            end
+        end
+    end
+    table.sort(parts)
+    local line = ""
+    for _, part in ipairs(parts) do
+        if #line + #part > 900 then
+            logInfo(label .. " " .. line)
+            line = ""
+        end
+        line = line .. part .. " "
+    end
+    logInfo(label .. " " .. line)
+end
+
+function AutoBale.dumpMapFrame(frame)
+    if AutoBale.dumped or frame == nil then
+        return
+    end
+    AutoBale.dumped = true
+    describeTable("frame fields:", frame)
+    local mt = getmetatable(frame)
+    if mt ~= nil and type(mt.__index) == "table" then
+        describeTable("frame class:", mt.__index)
+        local parent = getmetatable(mt.__index)
+        if parent ~= nil and type(parent.__index) == "table" then
+            describeTable("frame parent class:", parent.__index)
+        end
+    end
+    for name, element in pairs(frame) do
+        if type(name) == "string" and type(element) == "table" and string.find(string.lower(name), "map") ~= nil then
+            describeTable("element " .. name .. ":", element)
+            local emt = getmetatable(element)
+            if emt ~= nil and type(emt.__index) == "table" then
+                describeTable("element " .. name .. " class:", emt.__index)
+                local eparent = getmetatable(emt.__index)
+                if eparent ~= nil and type(eparent.__index) == "table" then
+                    describeTable("element " .. name .. " parent class:", eparent.__index)
+                end
+            end
+        end
+    end
+end
+
+AutoBale.mapFrame = nil
+
+local screenToWorldNames = { "screenToWorld", "getWorldPositionFromScreen", "getWorldPosFromScreenPos", "getMapPositionFromScreen",
+    "screenToWorldPos", "getWorldPosition", "localToWorldPos", "convertScreenToWorld" }
+
+function AutoBale.screenToWorld(frame, posX, posY)
+    if frame == nil then
+        return nil
+    end
+    for name, element in pairs(frame) do
+        if type(name) == "string" and type(element) == "table" and string.find(string.lower(name), "map") ~= nil then
+            for _, fname in ipairs(screenToWorldNames) do
+                if type(element[fname]) == "function" then
+                    local ok, a, b = pcall(element[fname], element, posX, posY)
+                    logInfo("try " .. name .. ":" .. fname .. " -> " .. tostring(ok) .. ", " .. tostring(a) .. ", " .. tostring(b))
+                    if ok and type(a) == "number" and type(b) == "number" and math.abs(a) > 1.5 and math.abs(b) > 1.5 then
+                        return a, b
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+AutoBale.mouseListener = {}
+function AutoBale.mouseListener:mouseEvent(posX, posY, isDown, isUp, button)
+    -- the position counts for moves and clicks, not for the mouse wheel (its events can carry another position)
+    local wheel = (Input.MOUSE_BUTTON_WHEEL_UP ~= nil and button == Input.MOUSE_BUTTON_WHEEL_UP)
+        or (Input.MOUSE_BUTTON_WHEEL_DOWN ~= nil and button == Input.MOUSE_BUTTON_WHEEL_DOWN)
+    if not wheel and type(posX) == "number" and type(posY) == "number" and (posX ~= 0 or posY ~= 0) then
+        AutoBale.mouseX, AutoBale.mouseY = posX, posY
+    end
+    if wheel then
+        return
+    end
+    local picking = AutoBale.picking
+    if picking == nil then
+        return
+    end
+
+    -- the mouse must have moved away from the button first, only then a press counts
+    if picking.startX == nil then
+        picking.startX, picking.startY = posX, posY
+    elseif math.abs(posX - picking.startX) + math.abs(posY - picking.startY) > 0.03 then
+        picking.moved = true
+    end
+
+    local left = button == Input.MOUSE_BUTTON_LEFT
+    if isDown and left then
+        picking.down = true
+        picking.dragging = false
+        picking.downX, picking.downY = posX, posY
+    elseif picking.down and picking.downX ~= nil and not isUp then
+        -- the button is held and the pointer moved: the map is being dragged, the frame is hidden until the release
+        if math.abs(posX - picking.downX) + math.abs(posY - picking.downY) > 0.008 then
+            picking.dragging = true
+        end
+    end
+
+    if isUp and left then
+        local wasDown, wasDragging = picking.down, picking.dragging
+        local moved = picking.downX ~= nil and (math.abs(posX - picking.downX) + math.abs(posY - picking.downY)) > 0.008
+        picking.down, picking.dragging = false, false
+        picking.downX, picking.downY = nil, nil
+        -- press - drag - release moves the map: that is not a click, the frame comes back and the next click counts
+        if wasDown and not wasDragging and not moved and picking.moved then
+            logInfo(string.format("mouse click while picking at screen %.3f / %.3f", posX, posY))
+            local x, z = AutoBale.screenToWorld(AutoBale.mapFrame, posX, posY)
+            if x ~= nil then
+                AutoBale.finishPicking(x, z)
+            end
+        end
+    end
+end
+
+-- "Farm Delivery": the bales lie at the field edge. Questions one after the other: the farm, the selling point,
+-- the place where the player stands. When all are answered with No the bales stay at the field edge.
+local function answerOf(first, second)
+    if second == nil then
+        return first == true
+    end
+    return second == true
+end
+
+function AutoBale.deliverTo(x, z)
+    local farmlandId = AutoBale.pendingDeliveryId
+    AutoBale.pendingDeliveryId = nil
+    if x == nil or farmlandId == nil then
+        AutoBale.notify(getText("autobale_noPlace"))
+        return
+    end
+    AutoBale.waiting = farmlandId
+    AutoBale.request(farmlandId, false, x, z, true)
+end
+
+function AutoBale.askDelivery(step)
+    local farmlandId = AutoBale.pendingDeliveryId
+    if farmlandId == nil then
+        return
+    end
+    if YesNoDialog == nil or YesNoDialog.show == nil then
+        AutoBale.deliverTo(AutoBale.getHerePoint())
+        return
+    end
+    local keys = { "autobale_askFarm", "autobale_askSell", "autobale_askHere", "autobale_askMap" }
+    local callbacks = { AutoBale.onAskFarm, AutoBale.onAskSell, AutoBale.onAskHere, AutoBale.onAskMap }
+    local text
+    if step == 1 then
+        text = string.format(getText(keys[step]), tostring(farmlandId), formatMoney(AutoBale.deliveryFee))
+    else
+        text = string.format(getText(keys[step]), formatMoney(AutoBale.deliveryFee))
+    end
+    YesNoDialog.show(callbacks[step], AutoBale, text, getText("autobale_deliverButton"))
+end
+
+function AutoBale.onAskFarm(first, second)
+    if answerOf(first, second) then
+        local x, z = AutoBale.getFarmPoint()
+        if x == nil then
+            AutoBale.notify(getText("autobale_noFarm"))
+            AutoBale.askDelivery(2)
+        else
+            AutoBale.deliverTo(x, z)
+        end
+    else
+        AutoBale.askDelivery(2)
+    end
+end
+
+function AutoBale.onAskSell(first, second)
+    if answerOf(first, second) then
+        local x, z = AutoBale.getSellPoint()
+        if x == nil then
+            AutoBale.notify(getText("autobale_noSell"))
+            AutoBale.askDelivery(3)
+        else
+            AutoBale.deliverTo(x, z)
+        end
+    else
+        AutoBale.askDelivery(3)
+    end
+end
+
+function AutoBale.onAskHere(first, second)
+    if answerOf(first, second) then
+        AutoBale.deliverTo(AutoBale.getHerePoint())
+    else
+        AutoBale.askDelivery(4)
+    end
+end
+
+-- Yes = the player clicks on the map where the bales should go
+function AutoBale.onAskMap(first, second)
+    local farmlandId = AutoBale.pendingDeliveryId
+    AutoBale.pendingDeliveryId = nil
+    if answerOf(first, second) and farmlandId ~= nil then
+        AutoBale.waiting = farmlandId
+        AutoBale.startPicking(farmlandId)
+    else
+        AutoBale.notify(getText("autobale_stay"))
+    end
+end
+
+-- "Sell Bales": the bales that lie on the farmland are sold (after a question)
+function AutoBale.onSellButton(frame, element)
+    local farmland = frame.selectedFarmland
+    if InGameMenuMapUtil ~= nil and InGameMenuMapUtil.hideContextBox ~= nil then
+        InGameMenuMapUtil.hideContextBox(frame.contextBox)
+        InGameMenuMapUtil.hideContextBox(frame.contextBoxPlayer)
+        InGameMenuMapUtil.hideContextBox(frame.contextBoxFarmland)
+    end
+    if farmland == nil then
+        return true
+    end
+    if YesNoDialog ~= nil and YesNoDialog.show ~= nil then
+        AutoBale.pendingSellFieldId = farmland.id
+        YesNoDialog.show(AutoBale.onSellFieldAnswer, AutoBale, string.format(getText("autobale_askSellField"), tostring(farmland.id)), getText("autobale_sellButton"))
+    else
+        AutoBale.request(farmland.id, false, nil, nil, true, true)
+    end
+    return true
+end
+
+function AutoBale.onSellFieldAnswer(first, second)
+    local yes = second
+    if second == nil then
+        yes = first
+    end
+    local farmlandId = AutoBale.pendingSellFieldId
+    AutoBale.pendingSellFieldId = nil
+    if yes == true and farmlandId ~= nil then
+        AutoBale.request(farmlandId, false, nil, nil, true, true)
     end
 end
 
 function AutoBale.onButton(frame, element)
     local farmland = frame.selectedFarmland
+    AutoBale.mapFrame = frame
+    AutoBale.hookMapElements(frame)
+    AutoBale.dumpMapFrame(frame)
+    logInfo("button pressed, farmland " .. tostring(farmland ~= nil and farmland.id or nil) .. ", pick available: " .. tostring(AutoBale.canPick()))
 
     -- the Auto Bale menu is closed in every case
     if InGameMenuMapUtil ~= nil and InGameMenuMapUtil.hideContextBox ~= nil then
         InGameMenuMapUtil.hideContextBox(frame.contextBox)
         InGameMenuMapUtil.hideContextBox(frame.contextBoxPlayer)
         InGameMenuMapUtil.hideContextBox(frame.contextBoxFarmland)
+    end
+
+    if farmland ~= nil and AutoBale.waiting == farmland.id then
+        -- no questions: the player clicks on the map where the bales should go
+        AutoBale.startPicking(farmland.id)
+        return true
+    end
+    if farmland ~= nil and AutoBale.isOwnFarmland(farmland) and not AutoBale.fieldHasBalable(farmland) and AutoBale.fieldHasBales(farmland) then
+        -- bales that already lie on the field: Farm Delivery
+        AutoBale.waiting = farmland.id
+        AutoBale.startPicking(farmland.id)
+        return true
     end
 
     if farmland ~= nil then
@@ -1627,6 +2846,70 @@ function AutoBale:consoleGrass(kind)
     return "Auto Bale makes " .. (AutoBale.wrapGrass and "wrapped silage bales" or "plain grass bales") .. " from fresh grass. Usage: autoBaleGrass silage|grass"
 end
 
+-- autoBaleSwath [rows] [length] [litersPerRow] [straw|hay|grass]: lays swaths (windrows) on the ground in front of you,
+-- to test the mod. Defaults: 3 rows, 60 m long, 2000 L per row, straw. The rows run in the direction you look / drive
+-- and lie 4 m apart, the first one starts where you stand.
+function AutoBale:consoleSwath(a, b, c, d)
+    local usage = "Usage: autoBaleSwath [rows] [length m] [liters per row] [straw|hay|grass]"
+    if g_currentMission == nil or not g_currentMission:getIsServer() then
+        return "Only the host / single player can lay swaths. " .. usage
+    end
+    local rows = math.floor(tonumber(a) or 3)
+    local length = tonumber(b) or 60
+    local liters = tonumber(c) or 2000
+    local kind = d or "straw"
+    local fillTypeIndex = AutoBale.getKindFillType(kind)
+    if fillTypeIndex == nil or rows < 1 or rows > 40 or length < 4 or length > 400 or liters <= 0 then
+        return usage
+    end
+    local x, z = getPlayerPosition()
+    if x == nil then
+        return "No player position. " .. usage
+    end
+
+    -- direction: the vehicle you drive (forward), otherwise east
+    local dx, dz = 1, 0
+    local vehicle = g_currentMission.controlledVehicle
+    if vehicle ~= nil and vehicle.rootNode ~= nil then
+        local wx, _, wz = localDirectionToWorld(vehicle.rootNode, 0, 0, 1)
+        local len = math.sqrt(wx * wx + wz * wz)
+        if len > 0.001 then
+            dx, dz = wx / len, wz / len
+        end
+    end
+    local nx, nz = -dz, dx
+    local sections = math.max(1, math.floor(length / 4))
+    local sectionLength = length / sections
+    local perSection = liters / sections
+    local tippedTotal = 0
+
+    for row = 0, rows - 1 do
+        local ox = x + nx * row * 4
+        local oz = z + nz * row * 4
+        for i = 0, sections - 1 do
+            local sx, sz = ox + dx * i * sectionLength, oz + dz * i * sectionLength
+            local ex, ez = sx + dx * sectionLength, sz + dz * sectionLength
+            local sy = getTerrainHeightAtWorldPos(g_terrainNode, sx, 0, sz)
+            local ey = getTerrainHeightAtWorldPos(g_terrainNode, ex, 0, ez)
+            local left = perSection
+            local lineOffset = 0
+            for _ = 1, 8 do
+                if left < 1 then
+                    break
+                end
+                local dropped, newOffset = DensityMapHeightUtil.tipToGroundAroundLine(nil, left, fillTypeIndex, sx, sy, sz, ex, ey, ez, 0.4, 0.9, lineOffset, false, nil)
+                if dropped == nil or dropped <= 0 then
+                    break
+                end
+                left = left - dropped
+                tippedTotal = tippedTotal + dropped
+                lineOffset = newOffset or 0
+            end
+        end
+    end
+    return string.format("%d rows of %s, %.0f m long, %.0f L laid down (wanted %.0f L). Now use the Auto Bale button or autoBaleScan", rows, kind, length, tippedTotal, rows * liters)
+end
+
 function AutoBale:consoleInfo()
     local lines = {}
     local actions = InGameMenuMapFrame ~= nil and InGameMenuMapFrame.ACTIONS or nil
@@ -1676,6 +2959,10 @@ else
     logWarning("the click on the map cannot be caught, the bales are put at the field edge (console: autoBale [farmlandId] [x z])")
 end
 
+if addModEventListener ~= nil then
+    addModEventListener(AutoBale.mouseListener)
+end
+
 addConsoleCommand("autoBale", "Straw on the field to bales: autoBale [farmlandId] [x z | here] (with a point they are delivered there)", "consoleRun", AutoBale)
 addConsoleCommand("autoBaleGrass", "Fresh grass to wrapped silage bales or plain grass bales: autoBaleGrass silage|grass", "consoleGrass", AutoBale)
 addConsoleCommand("autoBaleScan", "Count the straw and the bales without changing anything: autoBaleScan [farmlandId]", "consoleScan", AutoBale)
@@ -1685,4 +2972,5 @@ addConsoleCommand("autoBaleClean", "Erase loose material (straw rests) on the fi
 addConsoleCommand("autoBaleStack", "Stack the bales in blocks: autoBaleStack 0|4|6 (0 = single bales in a row)", "consoleStack", AutoBale)
 addConsoleCommand("autoBaleFee", "Money for the delivery to the chosen point: autoBaleFee [amount]", "consoleFee", AutoBale)
 addConsoleCommand("autoBalePick", "The button asks for the delivery point on the map: autoBalePick on|off", "consolePick", AutoBale)
+addConsoleCommand("autoBaleSwath", "Lay swaths on the ground to test: autoBaleSwath [rows] [length] [liters per row] [straw|hay|grass]", "consoleSwath", AutoBale)
 addConsoleCommand("autoBaleInfo", "Show the Auto Bale status", "consoleInfo", AutoBale)

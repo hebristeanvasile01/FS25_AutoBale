@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <modDesc descVersion="116">
     <author>FS Modding</author>
-    <version>1.0.0.0</version>
+    <version>1.1.0.0</version>
     <title>
         <en>Auto Bale</en>
         <de>Auto-Ballen</de>
@@ -11,7 +11,9 @@
         <en><![CDATA[Turns the straw, hay and grass windrows on your fields into bales with one click, no baler needed. You choose on the map where the bales are delivered.
 
 HOW IT WORKS
-Open the map menu and click one of your fields. Under "Visit", "Sell" and "Tag Place" there is a new button: Auto Bale. The mod recognizes by itself what lies on the ground of that field (straw, hay or fresh grass), adds up the litres of each kind and makes bales from them (litres divided by the litres of one bale). After you confirm the question "Are you sure?" with Yes (No simply closes the menu), you click on the map where the bales should be delivered. As soon as the point is set, the straw disappears completely from the field (also the visual traces of the windrows) and the bales are stacked at that point in blocks of 4x4x4 (64 bales), so you only have to drive there and collect them.
+Open the map menu and click one of your fields. Under "Visit", "Sell" and "Tag Place" there is a new button: Auto Bale. The mod recognizes by itself what lies on the ground of that field (straw, hay or fresh grass), adds up the litres of each kind and makes bales from them (litres divided by the litres of one bale). After you confirm the question "Are you sure?" with Yes (No simply closes the menu), you click on the map where the bales should be delivered. As soon as the point is set, the straw disappears completely from the field (also the visual traces of the windrows) and the bales are stacked at that point in blocks of 6 bales high x 6 long x 6 wide. With many bales you get several blocks, and if one place is too small they are delivered to several free places around the point, the nearest ones first. You only have to drive there and collect them.
+
+The button only appears when straw, hay or grass windrows lie on the selected field.
 
 - Works on your own land only. The point can be anywhere on the map: your farm, a road, another field
 - The stacks are put on a free, level place near your point. If something is in the way (vehicles, trees, buildings, other bales, water, a slope), they are moved a little. If there is no room within about 48 m, nothing is changed and you get a message: choose another point
@@ -19,8 +21,9 @@ Open the map menu and click one of your fields. Under "Visit", "Sell" and "Tag P
 - The job costs money: 100 per straw row (a line of straw on the field) plus 200 for the delivery to the point. The prices are shown in the question and taken from your farm when the job runs. Not enough money: nothing is changed
 - Big square bales by default, console command autoBaleType round switches to round bales
 - A rest of at least 5 percent of a bale becomes one smaller bale, so the straw you see is the straw you get
-- Square bales are stacked in blocks of 4x4x4 by default, console command autoBaleStack 6 makes blocks of 6x6x6, autoBaleStack 0 puts single bales in rows. Round bales are never stacked, they would roll away
+- Square bales are stacked in blocks of 6x6x6 by default (a small amount forms a smaller block), console command autoBaleStack 4 makes the blocks 4x4x4, autoBaleStack 0 puts single bales in rows. Round bales are stacked standing on their flat side, 3 high (autoBaleStack 0 lays them in a single row)
 - If a block does not fit, a smaller block size is used
+- After the questions you can choose to sell the bales at once: the income goes to your farm and nothing is put on the field. With No the bales are put at the end of the field or delivered to a point
 - Multiplayer: the farm of the player who clicks gets the bales
 
 CONSOLE
@@ -31,17 +34,28 @@ CONSOLE
 - autoBalePick on|off: the button asks for the point on the map (on, default) or puts the bales at the field edge (off)
 - autoBaleType square|round: bale shape
 - autoBaleGrass silage|grass: default for the question about fresh grass: wrapped silage bales or plain grass bales
-- autoBaleStack 0|4|6: block size of the stacks (setting is reset to 4 when the game starts)
+- autoBaleStack 0|4|6: block size of the stacks (setting is reset to 6 when the game starts)
 - autoBaleClean [farmlandId]: erases leftover straw traces on the field, for single player and the host. Piles of other material are skipped
+- autoBaleSwath [rows] [length] [liters per row] [straw|hay|grass]: lays swaths on the ground in front of you (for testing; host / single player only)
 - autoBaleInfo: shows the settings and the bale types that were found
 
 NOTES
 - Straw makes straw bales, dry grass (hay) makes hay bales, fresh grass makes wrapped silage bales or plain grass bales: the mod asks you which one before the job starts. Grass that dried on the field is hay and can only become hay bales. If a field has several kinds, you get all of them in one delivery
-- If the click on the map cannot be caught on your game version, the bales are put at the edge of the field instead and a line in the log tells it. The console command with x z still works.]]></en>
+- If the click on the map cannot be caught on your game version, the bales are put at the edge of the field instead and a line in the log tells it. The console command with x z still works.
+
+CHANGELOG 1.1.0.0:
+- New question: square or round bales
+- Alfalfa and clover windrows (maps that have them) become bales, too
+- Round bales are now stacked standing on their flat side, 3 high (blocks of 3x3x3). autoBaleStack 0 still lays them in a single row
+- The stacks are put at the end of the field (the headland), the end nearest to you, not along the long side
+- New question after baling: sell the bales at once (the income goes to your farm, nothing is put on the field)
+- New button Sell Bales under Farm Delivery: sells the bales that lie on the field later]]></en>
         <de><![CDATA[Verwandelt Stroh, Heu und Gras-Schwaden auf deinen Feldern mit einem Klick in Ballen, ganz ohne Ballenpresse. Auf der Karte waehlst du, wohin die Ballen geliefert werden.
 
 SO FUNKTIONIERT ES
-Oeffne das Kartenmenue und klicke auf eines deiner Felder. Unter den bisherigen Buttons gibt es einen neuen Button: Auto-Ballen. Der Mod sucht Stroh auf dem Boden dieses Feldes, addiert die Liter und macht daraus Ballen (Liter Stroh geteilt durch die Liter eines Ballens). Nach der Rueckfrage "Bist du sicher?" mit Ja (Nein schliesst nur das Menue) klickst du auf die Karte, wohin die Ballen geliefert werden sollen. Sobald der Punkt gesetzt ist, verschwindet das Stroh komplett vom Feld (auch die sichtbaren Spuren der Schwaden) und die Ballen liegen an diesem Punkt in Bloecken zu 4x4x4 (64 Ballen) gestapelt, du musst nur hinfahren und sie einsammeln.
+Oeffne das Kartenmenue und klicke auf eines deiner Felder. Unter den bisherigen Buttons gibt es einen neuen Button: Auto-Ballen. Der Mod sucht Stroh auf dem Boden dieses Feldes, addiert die Liter und macht daraus Ballen (Liter Stroh geteilt durch die Liter eines Ballens). Nach der Rueckfrage "Bist du sicher?" mit Ja (Nein schliesst nur das Menue) klickst du auf die Karte, wohin die Ballen geliefert werden sollen. Sobald der Punkt gesetzt ist, verschwindet das Stroh komplett vom Feld (auch die sichtbaren Spuren der Schwaden) und die Ballen liegen an diesem Punkt in Bloecken von 6 Ballen Hoehe x 6 Laenge x 6 Breite gestapelt. Bei vielen Ballen entstehen mehrere Bloecke, und ist ein Platz zu klein, werden sie an mehreren freien Plaetzen um den Punkt geliefert, die naechsten zuerst. Du musst nur hinfahren und sie einsammeln.
+
+Der Button erscheint nur, wenn Stroh-, Heu- oder Gras-Schwaden auf dem gewaehlten Feld liegen.
 
 - Funktioniert nur auf eigenem Land. Der Punkt kann ueberall auf der Karte sein: dein Hof, eine Strasse, ein anderes Feld
 - Die Stapel kommen auf einen freien, ebenen Platz in der Naehe deines Punktes. Steht etwas im Weg (Fahrzeuge, Baeume, Gebaeude, andere Ballen, Wasser, ein Hang), werden sie ein Stueck verschoben. Gibt es im Umkreis von etwa 48 m keinen Platz, wird nichts veraendert und du bekommst eine Meldung: waehle einen anderen Punkt
@@ -49,8 +63,9 @@ Oeffne das Kartenmenue und klicke auf eines deiner Felder. Unter den bisherigen 
 - Der Auftrag kostet Geld: 100 pro Strohreihe (eine Strohlinie auf dem Feld) plus 200 fuer die Lieferung zum Punkt. Die Preise stehen in der Rueckfrage und werden beim Ausfuehren von deiner Farm abgebucht. Nicht genug Geld: nichts wird veraendert
 - Standardmaessig Quaderballen, mit dem Konsolenbefehl autoBaleType round gibt es Rundballen
 - Ein Rest von mindestens 5 Prozent eines Ballens wird ein kleinerer Ballen, so bekommst du genau das Stroh, das du siehst
-- Quaderballen werden standardmaessig in Bloecken zu 4x4x4 gestapelt, mit dem Konsolenbefehl autoBaleStack 6 gibt es Bloecke zu 6x6x6, autoBaleStack 0 legt einzelne Ballen in Reihen. Rundballen werden nie gestapelt, sie wuerden wegrollen
+- Quaderballen werden standardmaessig in Bloecken zu 6x6x6 gestapelt (kleine Mengen in einem kleineren Block), mit dem Konsolenbefehl autoBaleStack 4 werden die Bloecke 4x4x4, autoBaleStack 0 legt einzelne Ballen in Reihen. Rundballen werden stehend auf der Flachseite 3 hoch gestapelt (autoBaleStack 0 legt sie in einer Reihe)
 - Passt ein Block nicht, wird eine kleinere Blockgroesse benutzt
+- Nach den Fragen kannst du waehlen, die Ballen sofort zu verkaufen: der Erloes geht an deinen Hof und nichts kommt aufs Feld. Bei Nein kommen die Ballen ans Feldende oder werden zu einem Punkt geliefert
 - Mehrspieler: Die Farm des Spielers, der klickt, bekommt die Ballen
 
 KONSOLE
@@ -61,17 +76,28 @@ KONSOLE
 - autoBalePick on|off: der Button fragt nach dem Punkt auf der Karte (on, Standard) oder legt die Ballen an den Feldrand (off)
 - autoBaleType square|round: Ballenform
 - autoBaleGrass silage|grass: Vorgabe fuer die Frage bei frischem Gras: gewickelte Silageballen oder einfache Grasballen
-- autoBaleStack 0|4|6: Blockgroesse der Stapel (beim Spielstart wieder 4)
+- autoBaleStack 0|4|6: Blockgroesse der Stapel (beim Spielstart wieder 6)
 - autoBaleClean [farmlandId]: entfernt uebrig gebliebene Strohspuren auf dem Feld, nur Einzelspieler und Host. Haufen anderer Materialien werden uebersprungen
+- autoBaleSwath [Reihen] [Laenge] [Liter pro Reihe] [straw|hay|grass]: legt Schwaden vor dir auf den Boden (zum Testen; nur Host / Einzelspieler)
 - autoBaleInfo: zeigt die Einstellungen und die gefundenen Ballentypen
 
 HINWEISE
 - Stroh ergibt Strohballen, trockenes Gras (Heu) ergibt Heuballen, frisches Gras ergibt gewickelte Silageballen oder einfache Grasballen: der Mod fragt dich vor dem Auftrag, was du willst. Gras, das auf dem Feld getrocknet ist, ist Heu und kann nur Heuballen werden. Liegen mehrere Arten auf dem Feld, kommen alle in einer Lieferung
-- Kann der Klick auf die Karte in deiner Spielversion nicht abgefangen werden, kommen die Ballen stattdessen an den Feldrand und eine Zeile im Log sagt es. Der Konsolenbefehl mit x z funktioniert weiterhin.]]></de>
+- Kann der Klick auf die Karte in deiner Spielversion nicht abgefangen werden, kommen die Ballen stattdessen an den Feldrand und eine Zeile im Log sagt es. Der Konsolenbefehl mit x z funktioniert weiterhin.
+
+CHANGELOG 1.1.0.0:
+- Neue Frage: Quader- oder Rundballen
+- Luzerne- und Kleeschwaden (auf Karten, die sie haben) werden ebenfalls zu Ballen
+- Rundballen werden jetzt stehend auf der Flachseite 3 hoch gestapelt (Bloecke 3x3x3). autoBaleStack 0 legt sie weiterhin in einer Reihe ab
+- Die Stapel kommen ans Feldende (Vorgewende), an das Ende in deiner Naehe, nicht an die Laengsseite
+- Neue Frage nach dem Pressen: Ballen sofort verkaufen (der Erloes geht an deinen Hof, nichts kommt aufs Feld)
+- Neuer Knopf Ballen verkaufen unter der Lieferung zum Hof: verkauft die Ballen, die auf dem Feld liegen, auch spaeter]]></de>
         <fr><![CDATA[Transforme la paille, le foin et les andains d'herbe de vos champs en balles d'un seul clic, sans presse. Vous choisissez sur la carte ou les balles sont livrees.
 
 COMMENT CA MARCHE
-Ouvrez le menu de la carte et cliquez sur l'un de vos champs. Sous les boutons existants il y a un nouveau bouton : Auto-Balles. Le mod reconnait tout seul ce qui est pose sur le sol de ce champ (paille, foin ou herbe fraiche), additionne les litres de chaque sorte et en fait des balles (litres divises par les litres d'une balle). Apres la question "Etes-vous sur ?" confirmee par Oui (Non ferme simplement le menu), vous cliquez sur la carte ou les balles doivent etre livrees. Des que le point est choisi, la paille disparait completement du champ (aussi les traces visuelles des andains) et les balles sont empilees a cet endroit en blocs de 4x4x4 (64 balles), il vous suffit d'y aller pour les ramasser.
+Ouvrez le menu de la carte et cliquez sur l'un de vos champs. Sous les boutons existants il y a un nouveau bouton : Auto-Balles. Le mod reconnait tout seul ce qui est pose sur le sol de ce champ (paille, foin ou herbe fraiche), additionne les litres de chaque sorte et en fait des balles (litres divises par les litres d'une balle). Apres la question "Etes-vous sur ?" confirmee par Oui (Non ferme simplement le menu), vous cliquez sur la carte ou les balles doivent etre livrees. Des que le point est choisi, la paille disparait completement du champ (aussi les traces visuelles des andains) et les balles sont empilees a cet endroit en blocs de 6 balles de haut x 6 de long x 6 de large. Avec beaucoup de balles il y a plusieurs blocs, et si un endroit est trop petit ils sont livres a plusieurs endroits libres autour du point, les plus proches d'abord. Il vous suffit d'y aller pour les ramasser.
+
+Le bouton n'apparait que si des andains de paille, de foin ou d'herbe se trouvent sur le champ choisi.
 
 - Fonctionne uniquement sur vos propres terres. Le point peut etre n'importe ou sur la carte : votre ferme, une route, un autre champ
 - Les piles sont posees sur un endroit libre et plat pres de votre point. Si quelque chose gene (vehicules, arbres, batiments, autres balles, eau, pente), elles sont deplacees un peu. S'il n'y a pas de place dans environ 48 m, rien n'est modifie et un message s'affiche : choisissez un autre point
@@ -79,8 +105,9 @@ Ouvrez le menu de la carte et cliquez sur l'un de vos champs. Sous les boutons e
 - Le travail est payant : 100 par rangee de paille (une ligne de paille dans le champ) plus 200 pour la livraison au point. Les prix sont affiches dans la question et preleves sur votre ferme a l'execution. Pas assez d'argent : rien n'est modifie
 - Balles carrees par defaut, la commande autoBaleType round donne des balles rondes
 - Un reste d'au moins 5 pour cent d'une balle devient une balle plus petite, la paille que vous voyez est la paille que vous obtenez
-- Les balles carrees sont empilees par defaut en blocs de 4x4x4, la commande autoBaleStack 6 donne des blocs de 6x6x6, autoBaleStack 0 met des balles seules en rangees. Les balles rondes ne sont jamais empilees, elles rouleraient
+- Les balles carrees sont empilees par defaut en blocs de 6x6x6 (petites quantites en un bloc plus petit), la commande autoBaleStack 4 donne des blocs de 4x4x4, autoBaleStack 0 met des balles seules en rangees. Les balles rondes ne sont jamais empilees, elles rouleraient
 - Si un bloc ne tient pas, une taille de bloc plus petite est utilisee
+- Apres les questions, vous pouvez choisir de vendre les balles tout de suite : le revenu va a votre ferme et rien n'est pose dans le champ. Avec Non, les balles sont mises au bout du champ ou livrees a un point
 - Multijoueur : la ferme du joueur qui clique recoit les balles
 
 CONSOLE
@@ -91,13 +118,22 @@ CONSOLE
 - autoBalePick on|off : le bouton demande le point sur la carte (on, par defaut) ou met les balles au bord du champ (off)
 - autoBaleType square|round : forme des balles
 - autoBaleGrass silage|grass : reglage par defaut pour la question sur l'herbe fraiche : balles d'ensilage enrubannees ou simples balles d'herbe
-- autoBaleStack 0|4|6 : taille des blocs empiles (revient a 4 au demarrage du jeu)
+- autoBaleStack 0|4|6 : taille des blocs empiles (revient a 6 au demarrage du jeu)
 - autoBaleClean [farmlandId] : efface les traces de paille restantes sur le champ, solo et hote seulement. Les tas d'autres materiaux sont ignores
+- autoBaleSwath [rangees] [longueur] [litres par rangee] [straw|hay|grass] : depose des andains devant vous (pour tester ; hote / solo uniquement)
 - autoBaleInfo : montre les reglages et les types de balles trouves
 
 REMARQUES
 - La paille donne des balles de paille, l'herbe seche (foin) des balles de foin, l'herbe fraiche des balles d'ensilage enrubannees ou de simples balles d'herbe : le mod vous demande lesquelles avant le travail. L'herbe qui a seche dans le champ est du foin et ne peut devenir que des balles de foin. Si le champ a plusieurs sortes, vous les recevez toutes en une seule livraison
-- Si le clic sur la carte ne peut pas etre capte dans votre version du jeu, les balles sont mises au bord du champ et une ligne du log le dit. La commande de console avec x z fonctionne toujours.]]></fr>
+- Si le clic sur la carte ne peut pas etre capte dans votre version du jeu, les balles sont mises au bord du champ et une ligne du log le dit. La commande de console avec x z fonctionne toujours.
+
+CHANGELOG 1.1.0.0:
+- Nouvelle question : balles carrees ou rondes
+- Les andains de luzerne et de trefle (sur les cartes qui en ont) deviennent aussi des balles
+- Les balles rondes sont maintenant empilees debout sur la face plate, 3 de haut (blocs de 3x3x3). autoBaleStack 0 les met toujours en une seule rangee
+- Les piles sont placees au bout du champ (fourriere), l'extremite la plus proche de vous, pas le long du grand cote
+- Nouvelle question apres le pressage : vendre les balles tout de suite (le revenu va a votre ferme, rien n'est pose dans le champ)
+- Nouveau bouton Vendre les balles sous la livraison a la ferme : vend aussi plus tard les balles qui sont dans le champ]]></fr>
     </description>
     <iconFilename>icon_autoBale.dds</iconFilename>
     <multiplayer supported="true"/>
@@ -109,6 +145,76 @@ REMARQUES
             <en>Auto Bale</en>
             <de>Auto-Ballen</de>
             <fr>Auto-Balles</fr>
+        </text>
+        <text name="autobale_deliverButton">
+            <en>Farm Delivery</en>
+            <de>Lieferung zum Hof</de>
+            <fr>Livraison a la ferme</fr>
+        </text>
+        <text name="autobale_askFarm">
+            <en>Farmland %s: deliver the bales to your farm? Price: %s. (No = other places)</en>
+            <de>Parzelle %s: Die Ballen zu deinem Hof liefern? Preis: %s. (Nein = andere Orte)</de>
+            <fr>Parcelle %s : livrer les balles a votre ferme ? Prix : %s. (Non = autres endroits)</fr>
+        </text>
+        <text name="autobale_askSell">
+            <en>Deliver the bales to the nearest selling point for straw? Price: %s. (No = other places)</en>
+            <de>Die Ballen zur naechsten Verkaufsstelle fuer Stroh liefern? Preis: %s. (Nein = andere Orte)</de>
+            <fr>Livrer les balles au point de vente de paille le plus proche ? Prix : %s. (Non = autres endroits)</fr>
+        </text>
+        <text name="autobale_askHere">
+            <en>Deliver the bales to the place where you stand now (any land)? Price: %s. (No = other places)</en>
+            <de>Die Ballen dorthin liefern, wo du gerade stehst (beliebiges Land)? Preis: %s. (Nein = andere Orte)</de>
+            <fr>Livrer les balles a l'endroit ou vous etes (n'importe quel terrain) ? Prix : %s. (Non = autres endroits)</fr>
+        </text>
+        <text name="autobale_askMap">
+            <en>Click on the map where the bales should be delivered? Price: %s. (No = the bales stay at the field edge)</en>
+            <de>Auf der Karte klicken, wohin die Ballen geliefert werden? Preis: %s. (Nein = die Ballen bleiben am Feldrand)</de>
+            <fr>Cliquer sur la carte ou livrer les balles ? Prix : %s. (Non = les balles restent au bord du champ)</fr>
+        </text>
+        <text name="autobale_noSell">
+            <en>Auto Bale: no selling point for straw found.</en>
+            <de>Auto-Ballen: keine Verkaufsstelle fuer Stroh gefunden.</de>
+            <fr>Auto-Balles : aucun point de vente de paille trouve.</fr>
+        </text>
+        <text name="autobale_noPlace">
+            <en>Auto Bale: the place could not be found.</en>
+            <de>Auto-Ballen: der Ort wurde nicht gefunden.</de>
+            <fr>Auto-Balles : l'endroit est introuvable.</fr>
+        </text>
+        <text name="autobale_stay">
+            <en>The bales stay at the field edge.</en>
+            <de>Die Ballen bleiben am Feldrand.</de>
+            <fr>Les balles restent au bord du champ.</fr>
+        </text>
+        <text name="autobale_deliverConfirm">
+            <en>Farmland %s: deliver the bales from the field edge to the place where you stand now (any land)? Price: %s. Are you sure?</en>
+            <de>Parzelle %s: Die Ballen vom Feldrand dorthin liefern, wo du gerade stehst (beliebiges Land)? Preis: %s. Bist du sicher?</de>
+            <fr>Parcelle %s : livrer les balles du bord du champ a l'endroit ou vous etes (n'importe quel terrain) ? Prix : %s. Etes-vous sur ?</fr>
+        </text>
+        <text name="autobale_noFarm">
+            <en>Auto Bale: the farm could not be found.</en>
+            <de>Auto-Ballen: der Hof wurde nicht gefunden.</de>
+            <fr>Auto-Balles : la ferme est introuvable.</fr>
+        </text>
+        <text name="autobale_askSellNow">
+            <en>Sell the bales right after they are made? Yes = sold at once, nothing is put on the field. No = bales are put at the field edge or delivered to a point.</en>
+            <de>Ballen gleich nach dem Pressen verkaufen? Ja = sofort verkauft, nichts kommt aufs Feld. Nein = Ballen kommen an den Feldrand oder zu einem Punkt.</de>
+            <fr>Vendre les balles des qu'elles sont faites ? Oui = vendues tout de suite, rien n'est pose dans le champ. Non = balles au bord du champ ou livrees a un point.</fr>
+        </text>
+        <text name="autobale_sellButton">
+            <en>Sell Bales</en>
+            <de>Ballen verkaufen</de>
+            <fr>Vendre les balles</fr>
+        </text>
+        <text name="autobale_askSellField">
+            <en>Farmland %s: sell all the bales that lie on the field now?</en>
+            <de>Parzelle %s: alle Ballen, die jetzt auf dem Feld liegen, verkaufen?</de>
+            <fr>Parcelle %s : vendre toutes les balles qui sont dans le champ maintenant ?</fr>
+        </text>
+        <text name="autobale_doneSold">
+            <en>Farmland %s: %d bales made and sold for %s.</en>
+            <de>Parzelle %s: %d Ballen gepresst und fuer %s verkauft.</de>
+            <fr>Parcelle %s : %d balles faites et vendues pour %s.</fr>
         </text>
         <text name="autobale_done">
             <en>Farmland %s: %d bales at the field edge.</en>
@@ -224,6 +330,11 @@ REMARQUES
             <en>Grass: %d</en>
             <de>Gras: %d</de>
             <fr>Herbe : %d</fr>
+        </text>
+        <text name="autobale_askShape">
+            <en>Which bales do you want? Yes = square bales. No = round bales.</en>
+            <de>Welche Ballen moechtest du? Ja = Quaderballen. Nein = Rundballen.</de>
+            <fr>Quelles balles veux-tu ? Oui = balles carrees. Non = balles rondes.</fr>
         </text>
         <text name="autobale_askGrass">
             <en>Farmland %s: fresh grass is lying on the field. Yes = wrapped silage bales. No = plain grass bales.</en>
