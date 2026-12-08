@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <modDesc descVersion="116">
     <author>FS Modding</author>
-    <version>1.1.0.0</version>
+    <version>1.1.1.0</version>
     <title>
         <en>Auto Bale</en>
         <de>Auto-Ballen</de>
@@ -43,7 +43,7 @@ NOTES
 - Straw makes straw bales, dry grass (hay) makes hay bales, fresh grass makes wrapped silage bales or plain grass bales: the mod asks you which one before the job starts. Grass that dried on the field is hay and can only become hay bales. If a field has several kinds, you get all of them in one delivery
 - If the click on the map cannot be caught on your game version, the bales are put at the edge of the field instead and a line in the log tells it. The console command with x z still works.
 
-CHANGELOG 1.1.0.0:
+CHANGELOG 1.1.1.0:
 - New question: square or round bales
 - Alfalfa and clover windrows (maps that have them) become bales, too
 - Round bales are now stacked standing on their flat side, 3 high (blocks of 3x3x3). autoBaleStack 0 still lays them in a single row
@@ -85,7 +85,7 @@ HINWEISE
 - Stroh ergibt Strohballen, trockenes Gras (Heu) ergibt Heuballen, frisches Gras ergibt gewickelte Silageballen oder einfache Grasballen: der Mod fragt dich vor dem Auftrag, was du willst. Gras, das auf dem Feld getrocknet ist, ist Heu und kann nur Heuballen werden. Liegen mehrere Arten auf dem Feld, kommen alle in einer Lieferung
 - Kann der Klick auf die Karte in deiner Spielversion nicht abgefangen werden, kommen die Ballen stattdessen an den Feldrand und eine Zeile im Log sagt es. Der Konsolenbefehl mit x z funktioniert weiterhin.
 
-CHANGELOG 1.1.0.0:
+CHANGELOG 1.1.1.0:
 - Neue Frage: Quader- oder Rundballen
 - Luzerne- und Kleeschwaden (auf Karten, die sie haben) werden ebenfalls zu Ballen
 - Rundballen werden jetzt stehend auf der Flachseite 3 hoch gestapelt (Bloecke 3x3x3). autoBaleStack 0 legt sie weiterhin in einer Reihe ab
@@ -127,7 +127,7 @@ REMARQUES
 - La paille donne des balles de paille, l'herbe seche (foin) des balles de foin, l'herbe fraiche des balles d'ensilage enrubannees ou de simples balles d'herbe : le mod vous demande lesquelles avant le travail. L'herbe qui a seche dans le champ est du foin et ne peut devenir que des balles de foin. Si le champ a plusieurs sortes, vous les recevez toutes en une seule livraison
 - Si le clic sur la carte ne peut pas etre capte dans votre version du jeu, les balles sont mises au bord du champ et une ligne du log le dit. La commande de console avec x z fonctionne toujours.
 
-CHANGELOG 1.1.0.0:
+CHANGELOG 1.1.1.0:
 - Nouvelle question : balles carrees ou rondes
 - Les andains de luzerne et de trefle (sur les cartes qui en ont) deviennent aussi des balles
 - Les balles rondes sont maintenant empilees debout sur la face plate, 3 de haut (blocs de 3x3x3). autoBaleStack 0 les met toujours en une seule rangee
